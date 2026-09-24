@@ -227,6 +227,38 @@ A submit is also refused when:
 - `--on` named a group and none of its accounts will take the job: each is out of the month's
   budget for it, or is refusing to launch anything (the error says which, per account); ask the
   user.
+- the code snapshot is over the target's size limit (256 MiB unless its config says otherwise).
+  The error names the biggest files.
+
+### What gets uploaded
+
+At submit, pasar snapshots the **whole git repository your working directory is in**, from its
+root: every tracked file, plus untracked files that aren't gitignored. Submitting from a
+subdirectory doesn't shrink it. The job runs from that snapshot, so anything it reads at runtime
+has to be in it (or arrive through the target's volumes).
+
+To leave out what no job needs (results, figures, PDFs, logs), list it in a `.pasarignore`. It uses
+`.gitignore` syntax and can sit in any directory, but unlike a `.gitignore` it also drops
+**tracked** files, and only from the cloud snapshot. Use `!` to keep a file a job reads back as
+input:
+
+    # .pasarignore at the repository root
+    results/**
+    !results/**/
+    !results/layers/result.json
+    *.pdf
+
+(`!results/**/` re-includes the directories, not the files in them. Without it, git can't
+re-include a file whose parent directory is excluded.)
+
+If a submit is refused for size:
+
+- **Add to the `.pasarignore`**, or create one. Other sessions share it, so add lines and don't
+  remove anyone else's. Commit it with a clear message.
+- **Don't** delete, untrack or move other sessions' files, and don't rewrite git history, to get
+  under the limit. Don't hand-build a trimmed copy of the repository to submit from, either: it
+  drifts from the real code, and fixes made in it never make it back.
+- Don't ask for the limit to be raised unless what's left really is code the job needs.
 
 ## Approval, and what's waiting
 
