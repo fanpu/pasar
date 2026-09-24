@@ -36,6 +36,23 @@ describe("CloudCard", () => {
     expect(bar.querySelector("i")!.getAttribute("style")).toContain("width: 60.6");
   });
 
+  it("totals the month across accounts under their rows", () => {
+    const targets = [
+      cloudTarget({ name: "modal-a", spent_today: 2.5, spent_month: 6, monthly_budget: 30 }),
+      cloudTarget({ name: "modal-b", spent_today: 1.25, spent_month: 9, monthly_budget: 30 }),
+    ];
+    render(CloudCard, { cloud: cloudBlock({ targets }), jobs: running, now: NOW });
+    expect(screen.getByText(/all accounts · \$3\.75 today/)).toBeInTheDocument();
+    expect(screen.getByText("$15.00 / $60.00")).toBeInTheDocument();
+    const bar = screen.getByRole("meter", { name: "all accounts this month" });
+    expect(bar.querySelector("i")!.getAttribute("style")).toContain("width: 25");
+  });
+
+  it("leaves the total out when there is only one account", () => {
+    render(CloudCard, { cloud: cloudBlock(), jobs: running, now: NOW });
+    expect(screen.queryByText(/all accounts/)).toBeNull();
+  });
+
   it("renders the three sections from the fixture", () => {
     const { container } = render(CloudCard, { cloud: cloudBlock(), jobs: running, now: NOW });
 

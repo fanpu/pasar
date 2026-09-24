@@ -63,6 +63,13 @@
     return `${buys}est ${money(c.estimated_cost)} · up to ${money(c.max_cost)}`;
   }
 
+  // Every account's spend together, for the row under theirs; only worth a row with two or more.
+  const total = $derived(cloud.targets.length < 2 ? null : {
+    today: cloud.targets.reduce((sum, t) => sum + t.spent_today, 0),
+    month: cloud.targets.reduce((sum, t) => sum + t.spent_month, 0),
+    budget: cloud.targets.reduce((sum, t) => sum + t.monthly_budget, 0),
+  });
+
   function targetLine(t: CloudTarget): string {
     const name = t.configured ? t.name : `${t.name} (not set up)`;
     // The month is on the meter beside this line, so it is not repeated here.
@@ -154,6 +161,18 @@
             </div>
           </div>
         {/each}
+        {#if total}
+          <div class="trow total">
+            <span class="cloud-sub">all accounts · {money(total.today)} today</span>
+            <div class="cloud-budget">
+              <div class="lbl"><span>this month</span><span>{money(total.month)} / {money(total.budget)}</span></div>
+              <div class="bar" role="meter" aria-label="all accounts this month" aria-valuemin="0"
+                aria-valuemax={total.budget} aria-valuenow={total.month}>
+                <i style="width: {pct(total.month, total.budget)}%"></i>
+              </div>
+            </div>
+          </div>
+        {/if}
       </div>
     </div>
 
@@ -295,6 +314,8 @@
   .chead h3 { margin: 0; line-height: 20px; }
   .tlist { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .trow { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+  .trow.total { border-top: 1.5px dashed var(--line-2); padding-top: 8px; }
+  .trow.total .cloud-sub { color: var(--ink); font-weight: 800; }
   .cloud-sub { font-weight: 700; font-size: 12.5px; color: var(--ink-2); line-height: 20px; }
   .cloud-budget { width: 260px; flex: none; }
   .cloud-budget .lbl { display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 800; color: var(--ink-3); text-transform: uppercase; letter-spacing: .4px; margin-bottom: 4px; }
