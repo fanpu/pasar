@@ -65,8 +65,8 @@
 
   function targetLine(t: CloudTarget): string {
     const name = t.configured ? t.name : `${t.name} (not set up)`;
-    return `${name} · ${money(t.spent_today)} today / ${money(t.daily_budget)} · `
-      + `${money(t.spent_month)} this month / ${money(t.monthly_budget)} · job cap ${money(t.max_job_cost)}`;
+    // The month is on the meter beside this line, so it is not repeated here.
+    return `${name} · ${money(t.spent_today)} today / ${money(t.daily_budget)} · job cap ${money(t.max_job_cost)}`;
   }
 
   // `job_spent` counts a live attempt at the ceiling reserved for it, not what it has burnt yet
