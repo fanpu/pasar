@@ -29,7 +29,7 @@ describe("CloudCard", () => {
 
   it("shows each target's spend against its budgets, and its job cap", () => {
     render(CloudCard, { cloud: cloudBlock(), jobs: running, now: NOW });
-    expect(screen.getByText(/modal-a · First Owner's account · \$6\.40 today \/ \$30\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/modal-a · \$6\.40 today \/ \$30\.00/)).toBeInTheDocument();
     expect(screen.getByText(/\$18\.20 this month \/ \$30\.00 · job cap \$10\.00/)).toBeInTheDocument();
     const bar = screen.getByRole("meter", { name: "modal-a this month" });
     expect(bar.querySelector("i")!.getAttribute("style")).toContain("width: 60.6");
@@ -146,7 +146,8 @@ describe("CloudCard", () => {
 
     const dialog = screen.getByRole("dialog", { name: "Approve #202 finetune-a?" });
     const text = dialog.textContent!;
-    expect(text).toContain("A100 on modal-a · First Owner's account");
+    expect(text).toContain("A100 on modal-a");
+    expect(text).not.toContain("First Owner");
     expect(text).toContain("40GB · $1.60/hour now");
     expect(text).toContain("1h00");
     expect(text).toContain("of the 1h30 it asked for; the job cap cuts it short");
@@ -308,13 +309,6 @@ describe("ApproveDialog", () => {
     expect(confirm).toBeDisabled();
     await fireEvent.click(confirm);
     expect(api.approve).not.toHaveBeenCalled();
-  });
-
-  it("leaves the account out when the target is no longer listed", () => {
-    render(ApproveDialog, { props: { job: awaitingFresh, target: null, onclose: () => {} } });
-    const dialog = screen.getByRole("dialog");
-    expect(dialog.textContent).toContain("H100 on modal-a");
-    expect(dialog.textContent).not.toContain("account");
   });
 
   it("puts the most an extension can add on its button, and won't extend a job with no cap", async () => {

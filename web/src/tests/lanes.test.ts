@@ -13,9 +13,9 @@ describe("cloudLanes", () => {
       cloudJobView({ id: 2, state: "completed", spans: [[NOW - 5000, NOW - 4000, "completed"]] }, { target: "modal-a", owner: "First" }),
       cloudJobView({ id: 3, state: "failed", spans: [[NOW - 900, NOW - 600, "failed"]] }, { target: "modal-a", owner: "First" }),
     ], NOW, T0, T1);
-    expect(lanes.map((l) => [l.target, l.owner, l.bars.map((b) => b.id)])).toEqual([
-      ["modal-a", "First", [2, 3]],
-      ["modal-b", "Second", [1]],
+    expect(lanes.map((l) => [l.target, l.bars.map((b) => b.id)])).toEqual([
+      ["modal-a", [2, 3]],
+      ["modal-b", [1]],
     ]);
   });
 

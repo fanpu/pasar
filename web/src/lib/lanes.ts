@@ -26,7 +26,6 @@ export interface LaneBar {
 
 export interface Lane {
   target: string;
-  owner: string | null;
   rows: number;
   bars: LaneBar[];
 }
@@ -36,7 +35,7 @@ export interface Lane {
  * queued with no attempt) have nothing on the time axis and draw nothing; a job that paused shows
  * each attempt apart, with the gap between. Attempts that overlap in time go on separate rows. */
 export function cloudLanes(jobs: JobView[], now: number, t0: number, t1: number): Lane[] {
-  const byTarget = new Map<string, { owner: string | null; bars: LaneBar[] }>();
+  const byTarget = new Map<string, LaneBar[]>();
   for (const job of jobs) {
     const c = job.cloud;
     if (!c) continue;
@@ -46,21 +45,20 @@ export function cloudLanes(jobs: JobView[], now: number, t0: number, t1: number)
       const windowEnd = live && c.approved_seconds !== null ? start + c.approved_seconds : null;
       const until = windowEnd !== null && windowEnd > stop ? windowEnd : null;
       if (Math.max(stop, until ?? stop) <= t0 || start >= t1) return;
-      let lane = byTarget.get(c.target);
-      if (!lane) {
-        lane = { owner: null, bars: [] };
-        byTarget.set(c.target, lane);
+      let bars = byTarget.get(c.target);
+      if (!bars) {
+        bars = [];
+        byTarget.set(c.target, bars);
       }
-      lane.owner ??= c.owner;
-      lane.bars.push({ id: job.id, attempt: i + 1, kind: live ? "run" : "past", start, end: stop,
+      bars.push({ id: job.id, attempt: i + 1, kind: live ? "run" : "past", start, end: stop,
                        until, row: 0, endKind: endKind ?? null });
     });
   }
   return [...byTarget.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([target, { owner, bars }]) => {
+    .map(([target, bars]) => {
       const { placed, rows } = pack(bars);
-      return { target, owner, rows, bars: placed };
+      return { target, rows, bars: placed };
     });
 }
 

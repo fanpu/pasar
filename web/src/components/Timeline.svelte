@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getJobsBetween } from "../lib/api";
   import { GIB, fmtGib } from "../lib/format";
-  import { money, ownerNote } from "../lib/cloud";
+  import { money } from "../lib/cloud";
   import { jobColor, mutedJobColor } from "../lib/colors";
   import { cloudLanes, type Lane, type LaneBar } from "../lib/lanes";
   import { mascot } from "../lib/mascot.svelte";
@@ -445,7 +445,7 @@
       {#each laneBoxes as { lane, top, bottom } (lane.target)}
         <g class="lane" data-lane={lane.target}>
           <path d={CLOUD_PATH} transform="translate({L + 1} {top + 2}) scale(0.54)" class="laneic" />
-          <text x={L + 17} y={top + 12} class="lanename">{lane.target}<tspan class="laneowner">{lane.owner ? ` · ${lane.owner}` : ""}</tspan></text>
+          <text x={L + 17} y={top + 12} class="lanename">{lane.target}</text>
           <rect x={L} y={top + LANE_HEAD - 2} width={plotWidth} height={bottom - top - LANE_HEAD + 4} rx="8" class="lanetrack" />
           {#each ticks as t (t)}
             <line x1={x(t)} x2={x(t)} y1={top + LANE_HEAD - 2} y2={bottom + 2} class="lanehour" />
@@ -518,7 +518,7 @@
   {@const c = ctip.job.cloud!}
   <div class="tip" style="left: {ctip.x}px; top: {ctip.y}px">
     <b>#{ctip.job.id} {ctip.job.name}</b><br />
-    <span class="dim">{c.gpu} on {ctip.lane.target}{ownerNote(ctip.lane.owner ?? c.owner)}</span><br />
+    <span class="dim">{c.gpu} on {ctip.lane.target}</span><br />
     {cloudState(ctip.job, ctip.bar)} · <span class="dim">{attemptLabel(ctip.job, ctip.bar)}</span><br />
     {cloudCost(ctip.job)}{c.job_cap !== null ? ` · cap ${money(c.job_cap)}` : ""}
   </div>
@@ -549,7 +549,6 @@
   .nowline { stroke: var(--accent); stroke-width: 2; }
   .laneic { fill: var(--cloud-ic); }
   .lanename { font-size: 11.5px; font-weight: 900; fill: var(--ink-2); }
-  .laneowner { font-weight: 700; fill: var(--ink-3); }
   .lanetrack { fill: #fdf7fa; stroke: var(--line); stroke-width: 1; }
   .lanehour { stroke: #f4eaef; }
   .lanelabel { font-size: 11.5px; font-weight: 800; fill: var(--ink); }

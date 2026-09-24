@@ -42,7 +42,8 @@ test("approving a cloud job goes through the dialog and its worst case", async (
   await row.getByRole("button", { name: /^Approve…/ }).click();
   const dialog = page.getByRole("dialog", { name: `Approve #${id} e2e-approve?` });
   await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText("H100 on modal-a · First Owner's account");
+  await expect(dialog).toContainText("H100 on modal-a");
+  await expect(dialog).not.toContainText("First Owner");
   await expect(dialog).toContainText(/Estimated cost\s*\$\d+\.\d\d/);
   await expect(dialog).toContainText(/This attempt can spend\s*up to \$\d+\.\d\d/);
   expect(await stateOf(request, id)).toBe("awaiting"); // opening the dialog spent nothing
@@ -94,8 +95,10 @@ test.describe("cloud lanes", () => {
     const sec = schedule(page);
     const lanes = sec.locator("svg.tl g.lane");
     await expect(lanes).toHaveCount(2, { timeout: 15_000 });
-    await expect(lanes.nth(0)).toContainText("modal-a · First Owner");
-    await expect(lanes.nth(1)).toContainText("modal-b · Second Owner");
+    await expect(lanes.nth(0)).toContainText("modal-a");
+    await expect(lanes.nth(1)).toContainText("modal-b");
+    await expect(lanes.nth(0)).not.toContainText("First Owner");
+    await expect(lanes.nth(1)).not.toContainText("Second Owner");
     // Seeded by fake_cloud.py: taken back by the provider, then resumed on a new approval.
     const resumed = await jobIdByName(request, "resume-ft");
     await expect(sec.getByRole("button", { name: new RegExp(`^#${resumed} resume-ft on modal-b`) })).toHaveCount(2);
@@ -107,7 +110,8 @@ test.describe("cloud lanes", () => {
 
     const running = sec.getByRole("button", { name: new RegExp(`^#${resumed} resume-ft on modal-b, running since`) });
     await running.hover();
-    await expect(page.locator(".tip")).toContainText("Second Owner's account");
+    await expect(page.locator(".tip")).toContainText("on modal-b");
+    await expect(page.locator(".tip")).not.toContainText("Second Owner");
     await expect(page.locator(".tip")).toContainText("spent or held");
     await sec.screenshot({ path: path.join(MOCKUPS, "cloud-lanes-hover.png") });
     await running.click();

@@ -195,7 +195,8 @@ describe("Timeline cloud lanes", () => {
     const { container } = render(Timeline, { jobs: [running, paused, waiting], pool: 105 * GIB, now: NOW, onopen });
     const lanes = [...container.querySelectorAll("svg.tl g.lane")];
     expect(lanes.map((l) => l.getAttribute("data-lane"))).toEqual(["modal-a", "modal-b"]);
-    expect(lanes[1].textContent).toContain("modal-b · Second Owner");
+    expect(lanes[1].textContent).toContain("modal-b");
+    expect(lanes[1].textContent).not.toContain("Second");
     expect(screen.getAllByRole("button", { name: /#44 resumed on modal-a/ })).toHaveLength(2);
     expect(screen.queryByRole("button", { name: /#45 not-yet/ })).toBeNull();
 
@@ -221,7 +222,8 @@ describe("Timeline cloud lanes", () => {
     await fireEvent.mouseMove(screen.getByRole("button", { name: /#43 far-away/ }), { clientX: 100, clientY: 300 });
     const tip = document.querySelector(".tip") as HTMLElement;
     expect(tip.textContent).toContain("#43 far-away");
-    expect(tip.textContent).toContain("H100 on modal-b · Second Owner's account");
+    expect(tip.textContent).toContain("H100 on modal-b");
+    expect(tip.textContent).not.toContain("Second");
     expect(tip.textContent).toContain("running");
     expect(tip.textContent).toContain("$2.50 spent or held");
   });
