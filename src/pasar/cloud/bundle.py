@@ -49,9 +49,15 @@ def _list_files(cwd: str) -> list[str]:
     # literal name and silently drops out of the bundle.
     raw = _run_git(cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
                     "--full-name", ":/").stdout
+    # .pasarignore files use .gitignore syntax, per directory, and leave paths out of the cloud
+    # snapshot only; git matches them itself, so negation and anchoring behave exactly as they
+    # do in a .gitignore. Unlike a .gitignore, they also drop tracked files.
+    skipped = set(_run_git(cwd, "ls-files", "-z", "--cached", "--others", "--ignored",
+                           "--exclude-per-directory=.pasarignore", "--full-name", ":/")
+                  .stdout.split(b"\0"))
     names = []
     for chunk in raw.split(b"\0"):
-        if not chunk:
+        if not chunk or chunk in skipped:
             continue
         try:
             names.append(os.fsdecode(chunk))
@@ -234,7 +240,8 @@ def build_bundle(cwd: str, dest: Path, max_bytes: int) -> Bundle:
         listing = ", ".join(f"{n} ({s // 1024} KiB)" for n, s in biggest)
         raise BundleError(f"code snapshot is {total // (1 << 20)} MiB, over the "
                           f"{max_bytes // (1 << 20)} MiB limit. Biggest files: {listing}. "
-                          "Move data out of the repository or gitignore it.")
+                          "Move data out of the repository, or list what the job doesn't need "
+                          "in a .pasarignore (.gitignore syntax; it can leave out tracked files).")
     with tarfile.open(dest, "w") as tar:
         for name in sizes:
             try:

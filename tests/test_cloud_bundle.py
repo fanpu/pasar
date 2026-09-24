@@ -49,6 +49,61 @@ def test_bundle_over_limit_names_the_biggest_files(tmp_path):
         build_bundle(str(repo), tmp_path / "b.tar", max_bytes=2048)
 
 
+def test_bundle_over_limit_suggests_a_pasarignore(tmp_path):
+    repo = git_repo(tmp_path / "repo")
+    (repo / "weights.pt").write_bytes(b"0" * 4096)
+    with pytest.raises(BundleError, match=r"\.pasarignore"):
+        build_bundle(str(repo), tmp_path / "b.tar", max_bytes=2048)
+
+
+def test_pasarignore_leaves_out_tracked_and_untracked_files(tmp_path):
+    repo = git_repo(tmp_path / "repo")
+    (repo / "results").mkdir()
+    (repo / "results" / "run.json").write_text("{}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    (repo / "results" / "new.json").write_text("{}\n")    # untracked, not gitignored
+    (repo / ".pasarignore").write_text("results/\n")
+    b = build_bundle(str(repo), tmp_path / "b.tar", max_bytes=1 << 20)
+    assert "train.py" in names(b)
+    assert not any(n.startswith("results/") for n in names(b))
+
+
+def test_pasarignore_negation_keeps_a_file_a_job_reads(tmp_path):
+    repo = git_repo(tmp_path / "repo")
+    for run in ("a", "b"):
+        (repo / "results" / run).mkdir(parents=True)
+        (repo / "results" / run / "result.json").write_text("{}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    (repo / ".pasarignore").write_text("results/**/result.json\n!results/b/result.json\n")
+    b = build_bundle(str(repo), tmp_path / "b.tar", max_bytes=1 << 20)
+    assert "results/b/result.json" in names(b)
+    assert "results/a/result.json" not in names(b)
+
+
+def test_pasarignore_in_a_subdirectory_applies_below_it(tmp_path):
+    repo = git_repo(tmp_path / "repo")
+    for d in ("exp", "other"):
+        (repo / d).mkdir()
+        (repo / d / "out.json").write_text("{}\n")
+    (repo / "exp" / ".pasarignore").write_text("out.json\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    b = build_bundle(str(repo), tmp_path / "b.tar", max_bytes=1 << 20)
+    assert "exp/out.json" not in names(b)
+    assert "other/out.json" in names(b)
+
+
+def test_pasarignore_applies_when_submitting_from_a_subdirectory(tmp_path):
+    repo = git_repo(tmp_path / "repo")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "run.py").write_text("print('hi')\n")
+    (repo / "big.json").write_bytes(b"0" * 4096)
+    (repo / ".pasarignore").write_text("/big.json\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    b = build_bundle(str(repo / "sub"), tmp_path / "b.tar", max_bytes=2048)
+    assert "sub/run.py" in names(b) and "big.json" not in names(b)
+    assert b.size < 2048
+
+
 def test_bundle_needs_a_lockfile(tmp_path):
     repo = git_repo(tmp_path / "repo")
     (repo / "uv.lock").unlink()
