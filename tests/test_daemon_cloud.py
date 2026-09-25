@@ -3053,7 +3053,7 @@ def test_a_submit_to_an_account_whose_prices_never_load_is_told_why(make_cloud, 
 
 def test_a_job_moves_off_an_account_whose_prices_never_load_once_it_stops_waiting(grouped, repo):
     d = grouped
-    spent(d, "modal-b", 5.0)
+    spent(d, "modal-a", 5.0)  # the emptier account, so the group picks modal-b
     job = approved_group_job(d, repo)
     assert job.spec.target == "modal-b"
     b = provider_of(d, "modal-b")
@@ -3100,13 +3100,6 @@ def test_submitting_to_a_group_picks_a_member_and_records_both(grouped, repo):
     assert job.state == State.AWAITING
     stored = grouped.job(job.id).spec
     assert (stored.target, stored.group) == (job.spec.target, "modal")
-
-
-def test_a_group_submit_packs_onto_the_account_already_in_use(grouped, repo):
-    # modal-b is second in config order, so only the packing rule can pick it
-    spent(grouped, "modal-b", 25.0)
-    job = grouped.submit(cloud_spec(repo, target="modal", est_runtime=600))
-    assert job.spec.target == "modal-b"
 
 
 def test_a_group_submit_prefers_an_account_with_a_free_slot(make_group, repo):
@@ -3418,7 +3411,7 @@ def test_a_job_stays_on_an_account_whose_prices_have_not_loaded_yet(grouped, rep
     to price a job on the one still loading is no reason to move it, least of all when moving
     drops the approval somebody gave it."""
     d = grouped
-    spent(d, "modal-b", 5.0)  # the fuller account, so the group picks it
+    spent(d, "modal-a", 5.0)  # the emptier account, so the group picks modal-b
     job = approved_group_job(d, repo)
     assert job.spec.target == "modal-b"
     provider_of(d, "modal-b").ready = False
@@ -3463,14 +3456,14 @@ def test_a_job_moved_off_an_account_whose_job_cap_it_is_over_says_so(grouped, re
     assert "this run is over modal-a's max_job_cost" in moved.summary
 
 
-def test_jobs_submitted_together_are_spread_once_one_account_is_full(grouped, repo):
-    """The submit-time choice cannot see jobs that are waiting, only money already spent or held,
-    so several quick submits all land on the fullest account; the tick then moves the ones it
-    cannot pay for all of, and leaves them there on the next."""
+def test_jobs_waiting_together_are_spread_once_one_account_is_full(grouped, repo):
+    """Two jobs waiting on an account that can pay for only one of them: the tick moves the one
+    it cannot pay for, and leaves it there on the next."""
     spent(grouped, "modal-a", 15.0)  # $15 left: room for one $7.92 run, not two
     first = grouped.submit(cloud_spec(repo, target="modal", est_runtime=3600))
     second = grouped.submit(cloud_spec(repo, target="modal", est_runtime=3600))
-    assert first.spec.target == second.spec.target == "modal-a"
+    put_on(grouped, first.id, "modal-a")
+    put_on(grouped, second.id, "modal-a")
     grouped.tick()
     assert grouped.job(first.id).spec.target == "modal-a"
     assert grouped.job(second.id).spec.target == "modal-b"
@@ -3539,6 +3532,7 @@ def test_an_approved_job_claims_its_account_before_an_unapproved_one_that_cannot
     """A job nobody has approved must not push out one somebody has, even if it is pinned."""
     spent(grouped, "modal-a", 15.0)  # room for one $7.92 run
     approved = grouped.submit(cloud_spec(repo, target="modal", est_runtime=3600))
+    put_on(grouped, approved.id, "modal-a")
     grouped.approve(approved.id)
     grouped.submit(cloud_spec(repo, target="modal-a", est_runtime=3600))  # named, awaiting
     grouped.tick()
@@ -3657,6 +3651,110 @@ def test_a_job_that_fits_where_it_is_prices_no_other_account(grouped, repo, cloc
 
 
 SPEND_LIMIT = "Workspace ac-1 has exceeded its spend limit"
+
+
+# ---- spreading a group's jobs across its accounts
+
+
+def put_on(daemon, job_id, name):
+    """Point a waiting group job at `name`, where the old packing choice would have left it."""
+    job = daemon.job(job_id)
+    daemon.store.update_job(job_id, spec=replace(job.spec, target=name))
+
+
+def test_group_submits_spread_across_the_accounts(grouped, repo):
+    """Jobs waiting on an account count against it, so a burst of submits does not all land on
+    the one account that looked free when each arrived."""
+    first = grouped.submit(cloud_spec(repo, target="modal", est_runtime=600))
+    second = grouped.submit(cloud_spec(repo, target="modal", est_runtime=600))
+    assert {first.spec.target, second.spec.target} == {"modal-a", "modal-b"}
+
+
+def test_a_group_submit_goes_to_the_account_with_more_left(grouped, repo):
+    spent(grouped, "modal-a", 5.0)
+    job = grouped.submit(cloud_spec(repo, target="modal", est_runtime=600))
+    assert job.spec.target == "modal-b"
+
+
+def test_an_approved_job_behind_a_busy_account_moves_to_a_free_one_and_keeps_its_approval(
+        make_group, repo):
+    """All the group's accounts are one person's to spend, so the approval travels with the job
+    and it launches on the free account at once."""
+    d = make_group(a={"max_running": 1}, b={"max_running": 1})
+    busy = start(d, repo, target="modal-a", est_runtime=600)
+    job = approved_group_job(d, repo)
+    put_on(d, job.id, "modal-a")
+    d.tick()
+    moved = d.job(job.id)
+    assert moved.spec.target == "modal-b" and moved.state == State.RUNNING
+    assert d.store.approvals(job.id) != []
+    assert d.job(busy).state == State.RUNNING
+    [event] = moves(d)
+    assert f"job {job.id}" in event["text"] and "modal-a" in event["text"]
+    assert "modal-b (bob)" in event["text"] and "running all it may" in event["text"]
+    assert "approved again" not in event["text"]
+
+
+def test_an_unapproved_job_behind_a_busy_account_moves_too(make_group, repo):
+    d = make_group(a={"max_running": 1}, b={"max_running": 1})
+    start(d, repo, target="modal-a", est_runtime=600)
+    job = d.submit(cloud_spec(repo, target="modal", est_runtime=600))
+    put_on(d, job.id, "modal-a")
+    d.tick()
+    moved = d.job(job.id)
+    assert moved.spec.target == "modal-b" and moved.state == State.AWAITING
+    assert moved.reason == "moved" and "running all it may" in moved.summary
+    assert moved.queue_time == job.queue_time
+
+
+def test_a_job_with_a_free_slot_where_it_is_stays_there(make_group, repo):
+    """Only a busy account is a reason to move: one with room is left alone, even when another
+    has more money left."""
+    d = make_group(a={"max_running": 1}, b={"max_running": 1})
+    spent(d, "modal-a", 10.0)
+    job = approved_group_job(d, repo)
+    put_on(d, job.id, "modal-a")
+    d.tick()
+    assert d.job(job.id).spec.target == "modal-a"
+    assert moves(d) == []
+
+
+def test_nothing_moves_when_every_account_is_busy(make_group, repo):
+    d = make_group(a={"max_running": 1}, b={"max_running": 1})
+    start(d, repo, target="modal-a", est_runtime=600)
+    start(d, repo, target="modal-b", est_runtime=600)
+    job = approved_group_job(d, repo)
+    first = d.job(job.id).spec.target
+    d.tick()
+    assert d.job(job.id).spec.target == first
+    assert moves(d) == []
+
+
+def test_only_as_many_jobs_move_as_there_are_free_slots(make_group, repo):
+    """Two approved jobs behind a busy modal-a and one free slot on modal-b: the first takes it
+    and the second stays in line where it is, rather than the two trading places every tick."""
+    d = make_group(a={"max_running": 1}, b={"max_running": 1})
+    start(d, repo, target="modal-a", est_runtime=600)
+    first = approved_group_job(d, repo)
+    put_on(d, first.id, "modal-a")
+    second = approved_group_job(d, repo)
+    put_on(d, second.id, "modal-a")
+    d.tick()
+    d.tick()
+    assert d.job(first.id).spec.target == "modal-b"
+    assert d.job(first.id).state == State.RUNNING
+    assert d.job(second.id).spec.target == "modal-a"
+    assert len(moves(d)) == 1
+
+
+def test_a_job_named_to_a_busy_account_waits_for_it(make_group, repo):
+    d = make_group(a={"max_running": 1}, b={"max_running": 1})
+    start(d, repo, target="modal-a", est_runtime=600)
+    job = d.submit(cloud_spec(repo, target="modal-a", est_runtime=600))
+    d.approve(job.id)
+    d.tick()
+    assert d.job(job.id).spec.target == "modal-a"
+    assert moves(d) == []
 
 
 def provider_of(daemon, name):
@@ -4016,7 +4114,8 @@ def test_one_job_that_cannot_be_rebalanced_does_not_stop_the_others(grouped, rep
     d = grouped
     bad = d.submit(cloud_spec(repo, target="modal", est_runtime=3600))
     good = d.submit(cloud_spec(repo, target="modal", est_runtime=3600))
-    assert bad.spec.target == good.spec.target == "modal-a"
+    put_on(d, bad.id, "modal-a")
+    put_on(d, good.id, "modal-a")
     spent(d, "modal-a", 25.0)  # neither fits there now; both fit on modal-b
     real = d._movable_to
 
@@ -4038,6 +4137,8 @@ def test_one_refused_job_that_cannot_be_reconsidered_does_not_stop_the_others(gr
     d = grouped
     bad = approved_group_job(d, repo)
     good = approved_group_job(d, repo)
+    put_on(d, bad.id, "modal-a")
+    put_on(d, good.id, "modal-a")
     refuse_launches_on(d, "modal-a")
     provider_of(d, "modal-b").ready = False
     d._rates.clear()

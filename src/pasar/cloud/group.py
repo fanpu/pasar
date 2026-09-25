@@ -1,9 +1,9 @@
 """Which of several interchangeable accounts a cloud job should go to.
 
-A group's members differ only in whose credit pays and how much of it is left, so the choice is
-about money and nothing else. It is made against the same ledger the budget gate reads, but only
-checks the monthly budget — the gate also checks the daily one, so it can still refuse the
-account this module picks.
+A group's members differ only in whose credit pays, how much of it is left and how busy each one
+is, so the choice is about those and nothing else. It is made against the same ledger the budget
+gate reads, but only checks the monthly budget — the gate also checks the daily one, so it can
+still refuse the account this module picks.
 """
 
 from collections.abc import Callable, Mapping
@@ -59,21 +59,22 @@ def headroom(ledger: Ledger, target: CloudTarget, credit: Credit | None = None,
 
 
 def choose(members: list[CloudTarget], ledger: Ledger, need: float,
-           running: Callable[[str], int], credit: CreditOf = _no_credit,
+           load: Callable[[str], int], credit: CreditOf = _no_credit,
            claimed: Mapping[str, float] | None = None,
            health: HealthOf = _healthy) -> CloudTarget | None:
-    """The fullest account, by monthly headroom, that can still pay for the whole run, or None if
-    none can. Only the monthly budget is checked; the launch-time gate also checks the daily one,
-    so it may still refuse the account this returns.
+    """The least busy account that can still pay for the whole run, the one with the most
+    monthly headroom among equally busy ones, or None if none can pay. Only the monthly budget is
+    checked; the launch-time gate also checks the daily one, so it may still refuse the account
+    this returns.
 
-    Packing rather than spreading: each account has its own image cache and its own volumes, so
-    a job moved to a fresh account pays a fresh environment build out of credit meant for
-    compute, and a job that pauses can only ever resume on the account that holds its
-    checkpoint. Concentrating the work keeps both of those cheap.
+    Spreading rather than packing: every account runs at most its `max_running` at once, so a
+    job put behind a busy account waits while another sits idle, and the month's spend is
+    shared out rather than one account being emptied first. The price is a fresh image build on
+    each account a job lands on for the first time.
 
-    `running` must return an int for every member of `members`, not just the ones it expects to
-    matter — `choose` calls it on every account that still fits before it can know which of them
-    a free slot will decide between.
+    `load` is how many jobs each account already has — running and waiting to launch — and is
+    weighed against its `max_running`, so an account with a free slot always beats a full one.
+    It must return an int for every member of `members`, not just the ones it expects to matter.
 
     `credit` gives the provider's own figure for each account (see `headroom`), and `claimed`
     dollars per account already spoken for by jobs waiting on it (see `headroom`).
@@ -86,13 +87,15 @@ def choose(members: list[CloudTarget], ledger: Ledger, need: float,
     def left(t: CloudTarget) -> float:
         return headroom(ledger, t, credit(t.name), claimed.get(t.name, 0.0))
 
+    def busy(t: CloudTarget) -> float:
+        return load(t.name) / t.max_running if t.max_running > 0 else float("inf")
+
     fits = [t for t in members if health(t.name) is None and left(t) >= need]
     if not fits:
         return None
-    free = [t for t in fits if running(t.name) < t.max_running]
-    # Least headroom first; `members` order breaks a tie, because a choice that moves with
-    # dictionary ordering is one nobody can reproduce from a bug report.
-    return min(free or fits, key=lambda t: (left(t), members.index(t)))
+    # `members` order breaks a tie, because a choice that moves with dictionary ordering is one
+    # nobody can reproduce from a bug report.
+    return min(fits, key=lambda t: (busy(t), -left(t), members.index(t)))
 
 
 @dataclass(frozen=True)

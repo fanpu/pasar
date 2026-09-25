@@ -119,29 +119,44 @@ def test_waiting_jobs_claims_come_on_top_of_the_larger_figure(store, ledger, clo
 # ---- choose
 
 
-def test_choose_packs_the_fullest_account_that_still_fits(store, ledger, clock):
-    """Least headroom that still fits: it keeps checkpoints, image caches and volumes on one
-    account at a time, and leaves the untouched accounts untouched."""
+def test_choose_spreads_to_the_emptiest_account_that_still_fits(store, ledger, clock):
+    """Most headroom that still fits, so the month's spend is shared across the accounts."""
     a, b, c = _target("a", 30.0), _target("b", 30.0), _target("c", 30.0)
     _run(store, ledger, clock, "a", 29.0)   # $1 left: too little
-    _run(store, ledger, clock, "b", 25.0)   # $5 left: fits, and is the fullest that does
-    _run(store, ledger, clock, "c", 10.0)   # $20 left: fits, but emptier
+    _run(store, ledger, clock, "b", 25.0)   # $5 left: fits
+    _run(store, ledger, clock, "c", 10.0)   # $20 left: fits, and is the emptiest that does
     _settle_all(store, clock)
-    assert choose([a, b, c], ledger, need=4.0, running=lambda _: 0).name == "b"
+    assert choose([a, b, c], ledger, need=4.0, load=lambda _: 0).name == "c"
 
 
 def test_choose_prefers_an_account_with_a_free_slot(ledger):
     a, b = _target("a", 30.0, max_running=1), _target("b", 30.0, max_running=1)
-    running = {"a": 1, "b": 0}.get
-    assert choose([a, b], ledger, need=1.0, running=running).name == "b"
+    load = {"a": 1, "b": 0}.get
+    assert choose([a, b], ledger, need=1.0, load=load).name == "b"
 
 
-def test_choose_falls_back_to_the_packed_account_when_none_is_free(store, ledger, clock):
-    """Waiting behind the fullest account is still packing; it just queues."""
+def test_choose_prefers_the_least_loaded_account_over_the_emptier_one(store, ledger, clock):
+    """Jobs first, money second: a job waiting behind a busy account is time lost, while money
+    left over on an account is still there next time."""
+    a, b = _target("a", 30.0, max_running=1), _target("b", 30.0, max_running=1)
+    _run(store, ledger, clock, "a", 20.0)   # $10 left, nothing on it
+    _settle_all(store, clock)
+    load = {"a": 0, "b": 1}.get             # b has more money, and a job already
+    assert choose([a, b], ledger, need=1.0, load=load).name == "a"
+
+
+def test_choose_weighs_load_against_each_accounts_max_running(ledger):
+    a, b = _target("a", 30.0, max_running=4), _target("b", 30.0, max_running=1)
+    load = {"a": 2, "b": 1}.get             # a is half busy, b is full
+    assert choose([a, b], ledger, need=1.0, load=load).name == "a"
+
+
+def test_choose_falls_back_to_the_emptiest_account_when_none_is_free(store, ledger, clock):
+    """Every account is busy, so the job queues; it queues where there is most money."""
     a, b = _target("a", 30.0, max_running=1), _target("b", 30.0, max_running=1)
     _run(store, ledger, clock, "a", 20.0)
     _settle_all(store, clock)
-    assert choose([a, b], ledger, need=1.0, running=lambda _: 1).name == "a"
+    assert choose([a, b], ledger, need=1.0, load=lambda _: 1).name == "b"
 
 
 def test_choose_returns_none_when_nothing_fits(store, ledger, clock):
@@ -149,21 +164,21 @@ def test_choose_returns_none_when_nothing_fits(store, ledger, clock):
     _run(store, ledger, clock, "a", 29.8)
     _run(store, ledger, clock, "b", 29.5)
     _settle_all(store, clock)
-    assert choose([a, b], ledger, need=4.0, running=lambda _: 0) is None
+    assert choose([a, b], ledger, need=4.0, load=lambda _: 0) is None
 
 
 def test_choose_is_deterministic_on_a_tie(ledger):
     a, b = _target("a", 30.0), _target("b", 30.0)
-    assert choose([b, a], ledger, need=1.0, running=lambda _: 0).name == "b"  # config order
+    assert choose([b, a], ledger, need=1.0, load=lambda _: 0).name == "b"  # config order
 
 
 def test_choose_counts_what_the_provider_says_an_account_has_used(ledger):
     """An account the ledger thinks is untouched, but whose owner has spent it elsewhere."""
     a, b = _target("a", 30.0), _target("b", 30.0)
     books = {"a": _credit(used=28.0), "b": None}
-    assert choose([a, b], ledger, need=4.0, running=lambda _: 0, credit=books.get).name == "b"
+    assert choose([a, b], ledger, need=4.0, load=lambda _: 0, credit=books.get).name == "b"
     books["b"] = _credit(used=0.0, exhausted=True)
-    assert choose([a, b], ledger, need=4.0, running=lambda _: 0, credit=books.get) is None
+    assert choose([a, b], ledger, need=4.0, load=lambda _: 0, credit=books.get) is None
 
 
 # ---- shortfall
@@ -194,12 +209,12 @@ def test_an_unhealthy_account_has_no_headroom_and_is_never_chosen(ledger):
     assert headroom(ledger, a, health=health("a")) == 0.0
     assert headroom(ledger, b, health=health("b")) == 30.0
     # a is first in config order, so only its health can pass it over
-    assert choose([a, b], ledger, need=1.0, running=lambda _: 0, health=health).name == "b"
+    assert choose([a, b], ledger, need=1.0, load=lambda _: 0, health=health).name == "b"
 
 
 def test_choose_returns_none_when_every_account_is_unhealthy(ledger):
     a, b = _target("a", 30.0), _target("b", 30.0)
-    assert choose([a, b], ledger, need=0.0, running=lambda _: 0,
+    assert choose([a, b], ledger, need=0.0, load=lambda _: 0,
                   health=lambda _: "spend limit") is None
 
 

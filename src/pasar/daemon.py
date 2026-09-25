@@ -975,7 +975,7 @@ class Daemon:
         # The largest ceiling of any candidate, so the one chosen can afford the run at whichever
         # candidate's prices: a price difference can only make the choice more conservative.
         need = max(self._submit_ceiling(t, spec) for t in fits)
-        chosen = choose(fits, self.ledger, need, self._running_on, credit=self._credit_named,
+        chosen = choose(fits, self.ledger, need, self._load_on, credit=self._credit_named,
                         health=self._health)
         if chosen is None:
             if loading:
@@ -1018,6 +1018,13 @@ class Daemon:
         """How many attempts are live on the target called `name`, as the cloud lane counts
         them against its `max_running`."""
         return sum(1 for j in self.store.list_jobs(ACTIVE) if j.spec.target == name)
+
+    def _load_on(self, name: str) -> int:
+        """How many jobs the target called `name` has, running or waiting to launch: what the
+        group choice weighs against its `max_running`, so a burst of submits spreads out instead
+        of all landing on whichever account had nothing running when each arrived."""
+        return sum(1 for j in self.store.list_jobs([*ACTIVE, State.QUEUED, State.AWAITING])
+                   if j.spec.target == name)
 
     def _no_account(self, group: str, members: list[CloudTarget], fits: list[CloudTarget],
                     need: float) -> str:
@@ -1830,16 +1837,23 @@ class Daemon:
         restarted somewhere else would pay twice for the same work.
 
         "Can pay for it" counts the jobs waiting on each account as well as the ledger's settled
-        and running money, which the submit-time choice cannot see: several quick submits to a
-        group all land on the fullest account, and this is what spreads them once that account
-        cannot pay for them all. Waiting jobs claim an account's money approved ones first, then
-        those still awaiting — a job nobody has approved never pushes out one somebody has, even
-        when it is the one that cannot move — and within each, jobs that cannot move before jobs
-        that can, each by submit order. So the job that moves is the least committed one that
-        can, and a job moved to where it fits is still there on the next tick.
+        and running money, which the submit-time choice cannot see, so money several waiting jobs
+        each counted on at submit is only counted once. Waiting jobs claim an account's money
+        approved ones first, then those still awaiting — a job nobody has approved never pushes
+        out one somebody has, even when it is the one that cannot move — and within each, jobs
+        that cannot move before jobs that can, each by submit order. So the job that moves is the
+        least committed one that can, and a job moved to where it fits is still there on the next
+        tick.
 
         A job that fits nowhere stays where it is: the budget gate blocks it there with a reason,
         and credit resets.
+
+        A job its account can pay for also moves if that account is busy — its `max_running`
+        slots already taken by running jobs and the jobs placed ahead of it this tick — and
+        another account that can pay has a slot free. Such a move keeps any approval the job
+        had, since every account in a group is spent by the same person's say-so, so an approved
+        job launches on the free account in the same tick. A job on an account with room is
+        never moved for being on the poorer or busier of two accounts: only waiting is a reason.
 
         An account whose provider has not loaded its first price list (`_rates_loading`) is
         neither a reason to move nor a place to move to: not being able to price a job there
@@ -1852,9 +1866,12 @@ class Daemon:
         movable = {j.id: self._may_move(j, groups) for j in waiting}
         waiting.sort(key=lambda j: (j.state != State.QUEUED, movable[j.id], j.id))
         claimed: dict[str, float] = {}
+        taken = {name: self._running_on(name) for name in self.cfg.clouds}
 
         def claim(name: str, dollars: float) -> None:
+            """`name`'s money and one of its slots, for a job that will wait there."""
             claimed[name] = claimed.get(name, 0.0) + dollars
+            taken[name] = taken.get(name, 0) + 1
 
         def place(job: Job) -> None:
             if not movable[job.id]:
@@ -1874,7 +1891,14 @@ class Daemon:
                 need = self._need(here, job)
                 if headroom(self.ledger, here, self._credit_named(here.name),
                             claimed.get(here.name, 0.0), self._health(here.name)) >= need:
-                    claim(here.name, need)
+                    free = (self._free_slot(job, groups[job.spec.group], here, claimed, taken)
+                            if taken.get(here.name, 0) >= here.max_running else None)
+                    if free is None:
+                        claim(here.name, need)
+                        return
+                    to, need = free
+                    self._move(job, to, need, here, claimed.get(here.name, 0.0), now, busy=True)
+                    claim(to.name, need)
                     return
             candidates = [t for t in self._movable_to(job, groups[job.spec.group])
                           if not self._rates_loading(t.name)]
@@ -1884,7 +1908,7 @@ class Daemon:
             # accounts can only make the choice more conservative.
             need = max(self._need(t, job) for t in candidates)
             # Never onto an account refusing every launch (`health`): it has no usable money.
-            chosen = choose(candidates, self.ledger, need, self._running_on,
+            chosen = choose(candidates, self.ledger, need, lambda name: taken.get(name, 0),
                             credit=self._credit_named, claimed=claimed, health=self._health)
             if chosen is None or chosen.name == job.spec.target:
                 claim(job.spec.target, need)
@@ -1899,6 +1923,22 @@ class Daemon:
                 place(job)
             except Exception:
                 log.exception("could not rebalance job %s", job.id)
+
+    def _free_slot(self, job: Job, members: list[CloudTarget], here: CloudTarget,
+                   claimed: dict[str, float], taken: dict[str, int]
+                   ) -> tuple[CloudTarget, float] | None:
+        """Where `_rebalance` moves `job` off `here`, which is busy: the account `choose` picks
+        of those that could run it with a slot free and the money for it, with what it needs
+        there, or None if no other account has both."""
+        candidates = [t for t in self._movable_to(job, members)
+                      if t.name != here.name and not self._rates_loading(t.name)
+                      and taken.get(t.name, 0) < t.max_running]
+        if not candidates:
+            return None
+        need = max(self._need(t, job) for t in candidates)
+        chosen = choose(candidates, self.ledger, need, lambda name: taken.get(name, 0),
+                        credit=self._credit_named, claimed=claimed, health=self._health)
+        return None if chosen is None else (chosen, need)
 
     def _may_move(self, job: Job, groups: dict[str, list[CloudTarget]]) -> bool:
         """Whether `_rebalance` may move `job`: from a group, and never run. False, and logged,
@@ -1948,15 +1988,22 @@ class Daemon:
         return True
 
     def _move(self, job: Job, chosen: CloudTarget, need: float, here: CloudTarget | None,
-              claimed_here: float, now: float) -> None:
+              claimed_here: float, now: float, busy: bool = False) -> None:
         """Point `job` at `chosen`, and say so where a person can see it: in the machine events,
         and as the job's reason (`moved`) and summary, which replace any it had. An approval it
         had not used yet is dropped and an approved job goes back to awaiting: the approvals row
         records a price but no account, and the approve dialog names whose credit pays, so a yes
-        given for one person's credit must not spend another's."""
+        given for one person's credit must not spend another's.
+
+        `busy` is a move off an account that could pay but has no slot free (`_free_slot`). That
+        one keeps the job's approval, state and place in line: it is only spreading the work,
+        and the person approving it asked for exactly that."""
         was = job.spec.target
         who = f" ({chosen.owner})" if chosen.owner else ""
-        if here is None:
+        if busy and here is not None:
+            why = (f"{was} is running all it may ({here.max_running} at once) and "
+                   f"{chosen.name} has a slot free")
+        elif here is None:
             why = (self._unreachable(was)[0] if was not in self.executors
                    else f"{was} can't price {job.spec.gpu} right now{self._no_table(was)}"
                    if not self._prices(was, job)
@@ -1975,13 +2022,13 @@ class Daemon:
         values: dict = {"spec": replace(job.spec, target=chosen.name), "reason": "moved"}
         # Any reason it had (a bounce for a price rise, say) described the account it has left.
         n = len(self.store.attempts(job.id)) + 1
-        if any(r["attempt"] == n for r in self.store.approvals(job.id)):
+        if not busy and any(r["attempt"] == n for r in self.store.approvals(job.id)):
             self.store.drop_approval(job.id, n)
             whose = chosen.owner or chosen.name
             summary += (f". It was approved to spend {was}'s credit, not {whose}'s, so approve "
                         "it again for it to run")
             text += "; its approval was for the other account, so it waits to be approved again"
-        if job.state == State.QUEUED:
+        if job.state == State.QUEUED and not busy:
             values.update(state=State.AWAITING, queue_time=now)
         values["summary"] = summary
         self.store.update_job(job.id, **values)
@@ -2492,7 +2539,7 @@ class Daemon:
         except (KeyError, ValueError):
             fits = []
         if fits:
-            chosen = choose(fits, self.ledger, need, self._running_on,
+            chosen = choose(fits, self.ledger, need, self._load_on,
                             credit=self._credit_named, claimed=claimed, health=self._health)
         if chosen is None:
             for t in fits:
