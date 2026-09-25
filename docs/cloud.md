@@ -675,13 +675,13 @@ name with a plain cloud target, and its members can't disagree on `provider`: bo
 errors pasard refuses to start with, because a group's whole point is that its members are
 interchangeable.
 
-**`--on <group>` (e.g. `--on modal` above) picks the fullest account that still fits, at
+**`--on <group>` (e.g. `--on modal` above) picks the least busy account that still fits, at
 submit.** Of the group's members that can afford the job's price ceiling this month, pasar
-resolves to whichever has the *least* headroom left — the fullest account that still has room,
-not the emptiest one. This is packing, not spreading, and deliberately so: each account has its
-own image cache and its own Modal volumes, so a job that landed on a fresh account would pay for
-a fresh image build out of credit meant for compute, and could never resume a checkpoint left on
-another account's volume. Concentrating work on as few accounts as possible keeps both cheap.
+resolves to whichever has the fewest jobs — running, queued or awaiting approval — for its
+`max_running`, and among equally busy ones, whichever has the *most* headroom left. This is
+spreading, not packing: each account runs at most `max_running` jobs at once, so jobs put behind
+one busy account would wait while the others sat idle. The price is a fresh image build, out of
+credit meant for compute, the first time a job lands on each account.
 Once resolved this way, the job's target is a concrete account like any other — the budget gate,
 approval and ledger never know a group was involved. `--on <account>` skips all of this and pins
 that account from the start, the same as it always has for a single-target config.
@@ -706,13 +706,18 @@ awaiting job submitted with `--on <group>` that has never run, and moves it to t
 group choice would pick now if the one it is on can no longer pay for it: its headroom falls
 short of the job's price ceiling, its provider failed to start, its provider says it is out of
 credit, or it is refusing every launch (both below). "Can pay" counts the jobs already waiting
-on each account, not just what has been spent: several quick submits to a group all land on the
-fullest account, and this is what spreads them once it cannot pay for them all. Approved jobs
+on each account, not just what has been spent, so money that several waiting jobs have each
+counted on is only counted once. Approved jobs
 claim an account's money before unapproved ones, so a job nobody has approved never pushes out
 one somebody has. A job that fits nowhere else stays where it is, and the budget gate holds it
-there. A moved job's reason is `moved` and its summary names both accounts; the move is also a
-`cloud_moved` machine event. An approval it had not used yet is dropped and it goes back to
-**awaiting**, since that approval was for the first account's credit, not the new one's. For the
+there. A job its account *can* pay for also moves when that account is busy (all its
+`max_running` slots taken, counting the jobs waiting ahead of it) and another account that can
+pay has a slot free; one on an account with room is never moved. A moved job's reason is `moved`
+and its summary names both accounts; the move is also a `cloud_moved` machine event. A job moved
+for a free slot keeps its approval and its place in line, so an approved one launches on the free
+account straight away. A job moved because its account could not pay has its unused approval
+dropped and goes back to **awaiting**, since that approval was for the first account's credit,
+not the new one's. For the
 same reason the web UI's approve dialog sends the account it showed: if the job moved between
 showing and clicking, the approval is refused (`moved to <account> since this was shown; look
 again`) rather than spent on somebody else's credit.

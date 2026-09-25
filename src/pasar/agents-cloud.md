@@ -19,9 +19,9 @@ checkpoints, `pasar wait` and `pasar cancel` as a local one. It also costs real 
   **Approve…** on its Cloud card for a waiting job, **Give more time…** for a running one that
   needs it. Point them there; approving is never an agent's call.
 - **`--on <group>` (e.g. `--on modal`) is the normal way to submit** when a target name covers
-  several accounts: pasar picks which account pays, at submit, and may move a job that has not
-  launched yet to another account of the group (`moved`); `--on <account>` pins a specific one
-  instead. Either way the same rule above still applies: proposing and picking a target is
+  several accounts: pasar picks which account pays, at submit, spreading jobs across them, and
+  may move a job that has not launched yet to another account of the group (`moved`);
+  `--on <account>` pins a specific one instead. Either way the same rule above still applies: proposing and picking a target is
   yours, submitting still needs the user's explicit go-ahead.
 - **Each job has a lifetime spending cap:** the target's `max_job_cost`, shown as JOB CAP in
   `pasar cloud` (default $10). It covers every attempt, re-approval and extension of the job. A
@@ -207,7 +207,7 @@ Extra flags, cloud jobs only:
 
 | Flag | Meaning |
 |---|---|
-| `--on TARGET` | Which configured cloud target to run on, or a group of them (pasar picks one account at submit, and may move the job to another before its first launch if that account can no longer pay for it). Omit for the local GPU. |
+| `--on TARGET` | Which configured cloud target to run on, or a group of them (pasar picks the least busy account at submit, and may move the job to another before its first launch if that account can no longer pay for it or has no slot free). Omit for the local GPU. |
 | `--gpu TYPE` | **Required** for a cloud job, e.g. `H100` or `H100:4`. |
 | `--env KEY` | Repeatable. Pass this environment variable through to the sandbox by name (unlike a local job, a cloud job's environment is *not* captured wholesale). |
 | `--data PATH` | Not wired up yet: rejected with an error. A cloud job's input data has to arrive with the provider work (e.g. a volume mount in the target's config), not through `pasar submit`. |
@@ -314,7 +314,7 @@ A cloud job goes back to `awaiting` rather than ending when:
 | `job_cap` | It has spent all its lifetime cap (`max_job_cost`). It waits for the user to raise the cap and approve it again, but only for `approval_ttl` (24 h by default; `summary` gives the time): unapproved by then, it is cancelled. Resubmitting starts over from scratch: a new job can't resume from this one's checkpoint, which is pulled home once this job ends. | Tell the user, with the deadline. Never work around it. |
 | `cloud_preempted` | The provider reclaimed the machine (a spot interruption, a host failure). Not a failure. | Tell the user; they approve it again to run again. |
 | `price_rose` | Its price rose past what was approved, between approval and launch. `summary` has the old ceiling and the new price. | Tell the user; they approve again if the new price is fine. |
-| `moved` | Submitted to a group and moved to another account of the group before its first launch, because the first could no longer pay for it (by pasar's ledger or its provider's own books), is refusing to launch anything, or its provider failed. An approval it had was for the first account's credit, so it is dropped. `summary` names both accounts. | Tell the user; they approve it to spend the new account's credit. |
+| `moved` | Submitted to a group and moved to another account of the group before its first launch, because the first was running all it may while another had a slot free, could no longer pay for it (by pasar's ledger or its provider's own books), is refusing to launch anything, or its provider failed. A move for a free slot keeps its approval; any other move drops it, since it was for the first account's credit. `summary` names both accounts and why. | Nothing, if it is still `queued`; if it is `awaiting`, tell the user, who approves it to spend the new account's credit. |
 
 If a group job's account refuses to start it (`account_unusable`, below) before it has ever run,
 pasar moves it to another account in the group and it waits in `awaiting` with reason

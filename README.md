@@ -86,7 +86,8 @@ To run jobs on [Modal](https://modal.com):
 
    Running several Modal accounts from one pasard? Give each its own target with the same
    `group` (and a `profile` and `owner` each) instead, and submit with `--on <group>`; pasar
-   picks the fullest account that still fits. See [docs/cloud.md](docs/cloud.md#running-from-several-accounts).
+   spreads jobs across the accounts, least busy first. See
+   [docs/cloud.md](docs/cloud.md#running-from-several-accounts).
 5. Restart pasard, then `pasar submit --on modal --gpu T4 --time 30m -- .venv/bin/python train.py`.
 6. The job waits in `awaiting` until a person approves it with **Approve…** on the web UI's
    Cloud card. **Agents must never call the approve endpoint.**
