@@ -129,9 +129,10 @@ sweep is one ask, with the per-job and the total cost.
 - **Cloud time** = local run time ÷ speedup, plus a few minutes to start (longer the first time an
   image is built).
 - **Cost per hour** = the GPU's `$/HOUR` from `pasar cloud` (times the count, for `H100:4`), plus
-  what pasar adds for the sandbox around it: 4 × `cpu_hour_cost_sandbox` + 32 ×
-  `mem_gib_hour_cost_sandbox`, both in the RATES column. On a cheap card that addition is a large
-  share of the total.
+  what pasar adds for the sandbox around it: 1 × `cpu_hour_cost_sandbox` + 2 ×
+  `mem_gib_hour_cost_sandbox`, both in the RATES column — about $0.20/hour on Modal, which is
+  what a training loop that keeps the GPU busy has actually billed. A job that loads data on
+  many cores bills more than that; the account's own figure (below) is what catches it.
 - **Cost** = cloud time × cost per hour. That is what `pasar submit` would estimate for the same
   `--time`.
 - **Ceiling.** One approval lets an attempt run up to the target's `timeout_factor` × `--time`
@@ -145,9 +146,9 @@ illustrative, not real rates or measurements.
 - It peaked at 50 GB on the GB10, so it needs an 80 GB card: `A100-80GB`, `H100` or bigger.
 - The H100 is about 7.5× the GB10 like for like, and about 5× once the rest of the job is
   counted, so about 1h15m in the cloud, plus a few minutes to start.
-- Say `pasar cloud` shows the H100 at $3/hour and the sandbox adds $1/hour: $4/hour, so about $5.
-  Pass `--time 1h15m --max-cost 7`. That lets the attempt run up to 1h45m, and it stays under the
-  $10 job cap.
+- Say `pasar cloud` shows the H100 at $3.80/hour and the sandbox adds $0.20/hour: $4/hour, so
+  about $5. Pass `--time 1h15m --max-cost 7`. That lets the attempt run up to 1h45m, and it stays
+  under the $10 job cap.
 - The A100-80GB is about 2.4× the GB10 like for like, so about 1.6× for the whole job: about 3h45m.
   At, say, $2/hour plus $1, that's about $11: slower, dearer, and over the cap. The faster card is
   the cheaper one.
@@ -286,12 +287,15 @@ run at once.
 
 OWNER says whose credit a target spends; GROUP is the group (if any) it belongs to. A job's own
 `cloud` object carries the same two fields, so a job detail view can say whose account it ran on.
-TODAY or MONTH ends in `(budget exhausted)` once pasar's own daily or monthly budget for the
-target is spent, and MONTH in `(credit exhausted)` once the provider's own books say the account's
-free allowance is gone (only where pasard has read them). In `--json`, a target's
-`budget_exhausted` is the first (either budget),
-`credit_exhausted`, `credit_used` and `credit_as_of` the second; the credit fields are `null`
-when pasard doesn't know.
+TODAY is pasar's own ledger: what it priced the target's attempts at. MONTH is the larger of
+that ledger and what the provider's own books say the account has used this cycle (where pasard
+has read them, every ten minutes or so), plus what running attempts still hold — so it matches
+the account's dashboard rather than pasar's estimate of it, and counts an image build or a
+sandbox started by hand that pasar never priced. TODAY or MONTH ends in `(budget exhausted)` once
+pasar's daily or monthly budget for the target is spent, and MONTH in `(credit exhausted)` once
+the provider's books say the account's free allowance is gone. In `--json`, a target's
+`budget_exhausted` is the first (either budget), `credit_exhausted`, `credit_used` and
+`credit_as_of` the second; the credit fields are `null` when pasard doesn't know.
 
 If a job on a target is refused right after it was approved, or a target that should work reports
 no provider, `pasar cloud check` re-runs the account survey: for each target with a `profile`, it

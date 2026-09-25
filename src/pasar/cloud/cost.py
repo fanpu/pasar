@@ -11,13 +11,26 @@ was never meant to be exact to the cent.
 import datetime as dt
 from collections.abc import Callable
 
+from pasar.cloud.base import Credit
 
-def hourly_rate(rates: dict, gpu: str, count: int, cpu: float = 4.0, mem_gib: float = 32.0) -> float:
+# The CPU cores and GiB of memory a sandbox is priced at when the caller does not say. pasar
+# asks Modal for neither, so a sandbox bills for what the job actually uses, and a training loop
+# that keeps the GPU busy uses little: across 22 GPU-hours of real bills (September 2026, five
+# accounts) the sandbox added about $0.20 to each H100 hour, which these two figures reproduce.
+# They were 4 cores and 32 GiB, which overstated every job by a quarter and had a $30 account
+# reading as spent with $6 still on it. A job that loads data on many cores bills more than
+# this, and the provider's own figure (`Ledger.settled_month`'s `credit`) is what catches that.
+SANDBOX_CPU = 1.0
+SANDBOX_MEM_GIB = 2.0
+
+
+def hourly_rate(rates: dict, gpu: str, count: int, cpu: float = SANDBOX_CPU,
+                mem_gib: float = SANDBOX_MEM_GIB) -> float:
     """Dollars per hour for `count` GPUs of `gpu` plus the CPU and memory the sandbox around
-    them costs. The GPU rate alone understates the job; an unpriced GPU, a rate table missing
-    the sandbox's own rates, or a rate that is zero or negative all raise `KeyError` rather than
-    quietly pricing that part at zero or less — nothing gets approved against a price that
-    cannot be real."""
+    them costs (`SANDBOX_CPU`/`SANDBOX_MEM_GIB` unless the caller says otherwise). The GPU rate
+    alone understates the job; an unpriced GPU, a rate table missing the sandbox's own rates,
+    or a rate that is zero or negative all raise `KeyError` rather than quietly pricing that
+    part at zero or less — nothing gets approved against a price that cannot be real."""
     gpu_key = f"gpu_hour_cost_{gpu.lower()}"
     if gpu_key not in rates:
         raise KeyError(f"no rate for GPU {gpu!r}; refusing to estimate blind")
@@ -126,11 +139,26 @@ class Ledger:
         rows = self.store.cloud_spend_on(target, self._day(self.clock()))
         return sum(self._effective(r) for r in rows if not self._open(r))
 
-    def settled_month(self, target: str) -> float:
+    def settled_month(self, target: str, credit: Credit | None = None) -> float:
         """The month equivalent of `settled_day()`: pair with `committed()` against
-        `monthly_budget`, not `spent_month()`."""
+        `monthly_budget`, not `spent_month()`.
+
+        `credit` is what the provider's own books say the account has used this cycle, where
+        pasard has read them (`Daemon.cloud_credit`); the larger of that and the ledger's own
+        figure is returned. The provider counts what pasar never saw — an image build, a
+        sandbox somebody started by hand, a job that used more CPU than it was priced at — and
+        the ledger counts attempts the provider has not metered yet, so neither contains the
+        other and over-counting is the safe direction: too much makes a group pick another
+        account, too little bills somebody. Compared, never added, because they are two views
+        of one cycle that need not even be the same window: Modal's is the UTC calendar month,
+        the ledger's the local one. `committed()` still goes on top of whichever wins — a
+        running attempt's ceiling is money nobody has been billed for in full yet.
+
+        There is no day equivalent: a provider's books are per cycle, so `settled_day()` stays
+        the ledger's alone."""
         rows = self.store.cloud_spend_in_month(target, self._day(self.clock())[:7])
-        return sum(self._effective(r) for r in rows if not self._open(r))
+        own = sum(self._effective(r) for r in rows if not self._open(r))
+        return own if credit is None else max(own, credit.used)
 
     def record(self, target: str, job_id: int, attempt: int, estimated: float,
                billed: float | None = None) -> None:

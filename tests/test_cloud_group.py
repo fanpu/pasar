@@ -225,3 +225,15 @@ def test_shortfall_says_why_an_unhealthy_account_has_nothing(ledger):
     rows = shortfall([a, b], ledger, health={"a": "has exceeded its spend limit"}.get)
     assert rows[0].unusable == "has exceeded its spend limit" and rows[0].left == 0.0
     assert rows[1].unusable is None and rows[1].left == 30.0
+
+
+def test_headroom_adds_running_attempts_on_top_of_the_providers_figure(store, ledger, clock):
+    """A running attempt's ceiling is money nobody has been billed for in full yet, so it comes
+    off after the ledger's settled figure and the provider's are compared, the same way the
+    launch gate and `pasar cloud` count it — never swallowed by the max. The provider may
+    already have metered part of that attempt, in which case this over-counts by that part;
+    the alternative under-counts whatever else the provider saw, which bills somebody."""
+    target = _target("a", monthly=30.0)
+    _run(store, ledger, clock, "a", 5.0)  # still open: nothing settled, $5 committed
+    assert headroom(ledger, target, credit=_credit(used=12.0)) == pytest.approx(13.0)
+    assert headroom(ledger, target, credit=_credit(used=2.0)) == pytest.approx(23.0)

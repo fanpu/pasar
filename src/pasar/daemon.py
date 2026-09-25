@@ -2389,9 +2389,12 @@ class Daemon:
             running = self._running_on(name)
             # settled_* and committed, never spent_*: the first pair excludes open attempts,
             # which committed() is already pricing, so each attempt is counted exactly once.
+            # The month also reads the account's own books, where pasard has them: the ledger
+            # prices what pasar ran and nothing else, and on real accounts the two drift.
             decision = decide_cloud(queued, running, target,
                                     spent_day=self.ledger.settled_day(name),
-                                    spent_month=self.ledger.settled_month(name),
+                                    spent_month=self.ledger.settled_month(
+                                        name, self.cloud_credit(target)),
                                     committed=self.ledger.committed(name))
             self.cloud_decisions[name] = decision
             if decision.probe is not None:

@@ -341,7 +341,7 @@ def test_submit_on_cloud_refused_when_estimate_exceeds_max_cost(client, capsys, 
     code, out = run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100",
                     "--max-cost", "2", "--", "python", "-c", "pass")
     assert code == 70
-    assert "$5.28" in out.err and "$2.00" in out.err
+    assert "$4.14" in out.err and "$2.00" in out.err
 
 
 def test_submit_on_cloud_notes_the_users_cap_when_it_binds(client, capsys, cloud_daemon,
@@ -357,11 +357,11 @@ def test_show_says_how_much_run_time_a_cap_costs(client, capsys, cloud_daemon, c
                                                  monkeypatch):
     monkeypatch.chdir(cloud_cwd)
     code, out = run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100",
-                    "--max-cost", "6", "--", "python", "-c", "pass")
-    assert code == 0 and "paused after 1h08m instead of 1h30m" in out.out
+                    "--max-cost", "5", "--", "python", "-c", "pass")
+    assert code == 0 and "paused after 1h12m instead of 1h30m" in out.out
     code, out = run(client, capsys, "show", "1")
     assert code == 0
-    assert "1h08m of run time (your --max-cost cuts it from 1h30m)" in out.out
+    assert "1h12m of run time (your --max-cost cuts it from 1h30m)" in out.out
     # and an uncapped job just says what it bought, with nothing cut from it
     run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
@@ -690,16 +690,16 @@ def test_show_and_cloud_state_the_jobs_lifetime_cap(client, capsys, cloud_daemon
 
 def test_submit_says_when_the_job_cap_is_what_shortens_the_run(client, capsys, cloud_daemon,
                                                                cloud_cwd, monkeypatch):
-    # 1h30m estimates $7.92, but its 2h15m window would cost $11.88: the $10 cap cuts it short,
-    # and saying "your --max-cost" there would blame a flag nobody passed.
+    # 2h estimates $8.28, but its 3h window would cost $12.41: the $10 cap cuts it short, and
+    # saying "your --max-cost" there would blame a flag nobody passed.
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "1h30m", "--on", "fake", "--gpu", "H100",
+    code, out = run(client, capsys, "submit", "--time", "2h", "--on", "fake", "--gpu", "H100",
                     "--", "python", "-c", "pass")
     assert code == 0
     assert "capped at $10.00 (the job cap)" in out.out and "--max-cost" not in out.out
-    assert "instead of 2h15m" in out.out
+    assert "instead of 3h00m" in out.out
     code, out = run(client, capsys, "show", "1")
-    assert "(the $10.00 job cap cuts it from 2h15m)" in out.out
+    assert "(the $10.00 job cap cuts it from 3h00m)" in out.out
 
 
 def test_submit_past_the_job_cap_is_refused_with_the_reason(client, capsys, cloud_daemon,
@@ -707,7 +707,7 @@ def test_submit_past_the_job_cap_is_refused_with_the_reason(client, capsys, clou
     monkeypatch.chdir(cloud_cwd)
     code, out = run(client, capsys, "submit", "--time", "3h", "--on", "fake", "--gpu", "H100",
                     "--", "python", "-c", "pass")
-    assert code == 70 and "$15.83" in out.err and "max_job_cost" in out.err
+    assert code == 70 and "$12.41" in out.err and "max_job_cost" in out.err
 
 
 def test_show_says_where_a_cloud_jobs_results_landed(client, capsys, cloud_daemon,

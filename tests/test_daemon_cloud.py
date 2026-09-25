@@ -549,19 +549,19 @@ def test_the_daemon_stops_a_cloud_job_at_its_approved_run_time(make_cloud, repo,
 
 
 def test_a_max_cost_stops_the_job_before_its_full_window(make_cloud, repo, clock):
-    # A dollar cap only means something if it takes time away: at $5.278/h a $6 cap buys 4092s,
+    # A dollar cap only means something if it takes time away: at $4.138/h a $6 cap buys 5219s,
     # where the target's own window would have run the same job for 5400s (1h estimate x 1.5).
     daemon, provider = make_cloud(timeout_factor=1.5)
     capped = start(daemon, repo, max_cost=6.0)
     plain = start(daemon, repo)
-    clock.advance(4093)
+    clock.advance(5220)
     daemon.tick()
     assert daemon.job(capped).state == State.STOPPING
     assert provider.stopped == [handle_of(daemon, capped)]
     assert daemon.job(plain).state == State.RUNNING  # the cap, and only the cap, stopped it
     events = [e for e in daemon.store.machine_events() if e["kind"] == "max_cost"]
     assert len(events) == 1 and "$6.00" in events[0]["text"]
-    clock.advance(5401 - 4093)
+    clock.advance(5401 - 5220)
     daemon.tick()
     assert daemon.job(plain).state == State.STOPPING
 
@@ -1082,6 +1082,34 @@ def test_a_job_the_budget_refuses_still_gets_to_ask_the_provider(make_cloud, rep
     assert daemon.cloud_decisions["fake"].probe == job.id
     events = daemon.store.machine_events(50)
     assert any(e["kind"] == "budget_probe" and str(job.id) in e["text"] for e in events)
+
+
+def test_the_budget_gate_counts_what_the_provider_says_the_account_has_used(make_cloud, repo):
+    """The ledger only knows what pasar priced; the account's own books are the figure the
+    dashboard shows, and on real accounts the two have drifted by dollars. Once pasard has read
+    the books, a month they say is spent blocks a launch the ledger alone would have allowed."""
+    daemon, provider = make_cloud(FakeProvider().with_credit(used=300.0), monthly_budget=300.0)
+    job = daemon.submit(cloud_spec(repo))
+    daemon.approve(job.id)
+    assert daemon.ledger.settled_month("fake") == 0.0
+    daemon.cloud_credit(daemon.cfg.clouds["fake"])  # what the tick does; reads at once here
+    daemon.tick()
+
+    assert daemon.job(job.id).state == State.QUEUED
+    assert daemon.cloud_decisions["fake"].blocked == {job.id: "budget"}
+    assert provider.boxes == {}
+
+
+def test_the_cloud_status_month_is_the_providers_figure_when_it_is_larger(make_cloud, clock):
+    daemon, _provider = make_cloud(FakeProvider().with_credit(used=7.5))
+    daemon.ledger.record("fake", 99, 1, estimated=2.0, billed=2.0)
+    [target] = cloud_status_view(daemon, clock.t, {})["targets"]
+    assert target["spent_month"] == pytest.approx(2.0)  # the books not read yet: the ledger
+    daemon.cloud_credit(daemon.cfg.clouds["fake"])
+    [target] = cloud_status_view(daemon, clock.t, {})["targets"]
+    assert target["spent_month"] == pytest.approx(7.5)
+    assert target["spent_today"] == pytest.approx(2.0)  # the books have no day; today stays pasar's
+    assert target["left"] == pytest.approx(min(50.0 - 2.0, 300.0 - 7.5))
 
 
 def test_the_budget_still_blocks_when_the_provider_has_no_limit_of_its_own(make_cloud, repo):
@@ -2700,7 +2728,7 @@ def test_a_jobs_cloud_view_has_no_owner_once_its_target_is_gone(cloud, repo):
 
 # ---- the per-job lifetime cap
 
-H100_RATE = hourly_rate(FakeProvider().rates(), "h100", 1)  # $5.278/hour
+H100_RATE = hourly_rate(FakeProvider().rates(), "h100", 1)  # $4.138/hour
 
 
 def spend(daemon, provider, clock, job_id, dollars, attempt=1):
@@ -2712,15 +2740,15 @@ def spend(daemon, provider, clock, job_id, dollars, attempt=1):
 
 
 def test_submit_is_refused_when_the_estimate_is_past_the_jobs_cap(make_cloud, repo):
-    # 3h of H100 at $5.28/hour is $15.83, past the $10 one job may spend. Pinned rates add an L4
-    # ($2.13/hour with the sandbox, $6.38 for 3h, which fits) and an A100 ($3.83/hour, $11.48,
+    # 3h of H100 at $4.14/hour is $12.41, past the $10 one job may spend. Pinned rates add an L4
+    # ($0.99/hour with the sandbox, $2.96 for 3h, which fits) and an A100 ($3.44/hour, $10.31,
     # which does not); the refusal has to point at the one that fits.
-    daemon, _ = make_cloud(rates={"gpu_hour_cost_l4": 0.80, "gpu_hour_cost_a100": 2.50})
+    daemon, _ = make_cloud(rates={"gpu_hour_cost_l4": 0.80, "gpu_hour_cost_a100": 3.30})
     with pytest.raises(ValueError) as excinfo:
         daemon.submit(cloud_spec(repo, est_runtime=3 * 3600))
     msg = str(excinfo.value)
-    assert "$15.83" in msg and "$10.00" in msg
-    assert "L4 ($6.38)" in msg and "A100" not in msg
+    assert "$12.41" in msg and "$10.00" in msg
+    assert "L4 ($2.96)" in msg and "A100" not in msg
     assert "max_job_cost" in msg and "config" in msg and "not by an agent" in msg
     assert daemon.store.list_jobs() == []
 
@@ -2733,7 +2761,7 @@ def test_the_job_cap_refusal_suggests_each_gpu_once_even_under_two_spellings(mak
         daemon.submit(cloud_spec(repo, est_runtime=3 * 3600))
     msg = str(excinfo.value)
     assert msg.count("A100") == 1  # not "A100_80GB (...), A100-80GB (...)" -- the actual old bug
-    assert "A100-80GB ($6.38)" in msg
+    assert "A100-80GB ($2.96)" in msg
 
 
 def test_the_job_cap_refusal_names_each_gpu_the_way_pasar_cloud_does(make_cloud, repo, tmp_path):
@@ -2826,15 +2854,15 @@ def test_config_rates_alone_price_every_gpu_they_list(make_cloud, tmp_path):
 
 
 def test_the_padded_ceiling_is_not_what_submit_refuses(cloud, repo):
-    # 1h30m estimates $7.92, under the cap; the 1.5x window around it would cost $11.88, over it.
+    # 2h estimates $8.28, under the cap; the 1.5x window around it would cost $12.41, over it.
     # That is not a reason to refuse: the cap turns into a shorter window, like --max-cost does.
     daemon, _ = cloud
-    job = daemon.submit(cloud_spec(repo, est_runtime=5400))
+    job = daemon.submit(cloud_spec(repo, est_runtime=7200))
     assert job.state == State.AWAITING
     est, top = daemon.cloud_estimate(job)
-    assert est == pytest.approx(7.917, abs=1e-3) and top == pytest.approx(10.0)
+    assert est == pytest.approx(8.276, abs=1e-3) and top == pytest.approx(10.0)
     approved, full = daemon.cloud_window(job)
-    assert full == 8100 and approved == int(10.0 / H100_RATE * 3600)
+    assert full == 10800 and approved == int(10.0 / H100_RATE * 3600)
 
 
 def test_a_second_attempt_may_only_spend_what_the_first_left_under_the_cap(cloud, repo, clock):
@@ -3147,12 +3175,12 @@ def test_a_group_submit_skips_an_account_whose_job_cap_the_estimate_is_over(make
 
 
 def test_a_group_submit_over_every_accounts_job_cap_gets_the_cap_refusal(grouped, repo):
-    # 3h of H100 is $15.83, over both $10 caps: the refusal is the one a named account gives,
+    # 3h of H100 is $12.41, over both $10 caps: the refusal is the one a named account gives,
     # with its figures and its advice, rather than a claim that nobody has the money
     with pytest.raises(ValueError) as e:
         grouped.submit(cloud_spec(repo, target="modal", est_runtime=3 * 3600))
     msg = str(e.value)
-    assert "$15.83" in msg and "max_job_cost" in msg and "modal-a" in msg
+    assert "$12.41" in msg and "max_job_cost" in msg and "modal-a" in msg
     assert grouped.store.list_jobs() == []
 
 
@@ -3376,8 +3404,8 @@ def test_a_job_that_cannot_move_anywhere_stays_where_it_is(grouped, repo):
 
 
 def test_a_job_does_not_move_to_an_account_whose_job_cap_its_estimate_is_over(make_group, repo):
-    # 1h of H100 is $5.28, over modal-b's $5 cap: modal-b would have refused it at submit
-    daemon = make_group(b={"max_job_cost": 5.0})
+    # 1h of H100 is $4.14, over modal-b's $4 cap: modal-b would have refused it at submit
+    daemon = make_group(b={"max_job_cost": 4.0})
     job = daemon.submit(cloud_spec(repo, target="modal", est_runtime=3600))
     assert job.spec.target == "modal-a"
     spent(daemon, "modal-a", 25.0)
@@ -3459,7 +3487,7 @@ def test_a_job_moved_off_an_account_whose_job_cap_it_is_over_says_so(grouped, re
 def test_jobs_waiting_together_are_spread_once_one_account_is_full(grouped, repo):
     """Two jobs waiting on an account that can pay for only one of them: the tick moves the one
     it cannot pay for, and leaves it there on the next."""
-    spent(grouped, "modal-a", 15.0)  # $15 left: room for one $7.92 run, not two
+    spent(grouped, "modal-a", 20.0)  # $10 left: room for one $6.21 run, not two
     first = grouped.submit(cloud_spec(repo, target="modal", est_runtime=3600))
     second = grouped.submit(cloud_spec(repo, target="modal", est_runtime=3600))
     put_on(grouped, first.id, "modal-a")
@@ -3919,10 +3947,10 @@ def test_a_refused_job_whose_sibling_is_out_of_budget_says_so(grouped, repo):
 
 
 def test_a_refused_job_counts_the_jobs_already_waiting_on_its_sibling(grouped, repo):
-    """The same money `_rebalance` counts: modal-b has $30 by its ledger, but three jobs named to
-    it are waiting for three times $7.92 of that, which leaves too little for this one's $7.92."""
+    """The same money `_rebalance` counts: modal-b has $30 by its ledger, but four jobs named to
+    it are waiting for four times $6.21 of that, which leaves too little for this one's $6.21."""
     d = grouped
-    for _ in range(3):
+    for _ in range(4):
         d.submit(cloud_spec(repo, target="modal-b", est_runtime=3600))
     job = approved_group_job(d, repo, est_runtime=3600)
     assert job.spec.target == "modal-a"
@@ -3931,7 +3959,7 @@ def test_a_refused_job_counts_the_jobs_already_waiting_on_its_sibling(grouped, r
         d.tick()
     after = d.job(job.id)
     assert after.spec.target == "modal-a" and after.state is State.FAILED
-    left = 30.0 - 3 * estimate(H100_RATE, 5400)
+    left = 30.0 - 4 * estimate(H100_RATE, 5400)
     assert (f"modal-b: only ${left:.2f} left of $30.00 this month after the jobs waiting on it"
             in after.summary)
     assert moves(d) == []

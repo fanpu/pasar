@@ -263,3 +263,26 @@ def test_settled_day_plus_committed_counts_a_running_attempt_exactly_once(store,
     assert ledger.settled_day("modal") + ledger.committed("modal") == pytest.approx(
         ledger.committed("modal")
     )
+
+
+def test_rate_defaults_to_the_sandbox_the_provider_actually_bills():
+    """pasar asks Modal for no CPU or memory, so a sandbox bills for what it uses, and a
+    training loop uses little: about $0.20 per GPU-hour on top of the GPU across 22 GPU-hours
+    of real September 2026 bills. Pricing it at 4 cores and 32 GiB overstated every job by a
+    quarter and had accounts reading as spent with $6 of credit left."""
+    assert hourly_rate(RATES, "H100", 1) == pytest.approx(3.95 + 1.0 * 0.1419 + 2.0 * 0.024)
+
+
+def test_settled_month_takes_the_providers_figure_when_it_is_larger(store, ledger, clock):
+    """The provider's own books count what pasar never saw (an image build, a sandbox started
+    by hand); the ledger counts what pasar priced itself. Neither contains the other, so the
+    larger of the two stands for the month, and a provider that cannot say leaves the ledger."""
+    from pasar.cloud.base import Credit
+
+    def credit(used):
+        return Credit(used=used, limit=None, exhausted=False, cycle_start=0.0, cycle_end=1.0)
+    ledger.record("modal", 99, 1, estimated=5.0, billed=5.0)
+    assert ledger.settled_month("modal") == pytest.approx(5.0)
+    assert ledger.settled_month("modal", credit(12.0)) == pytest.approx(12.0)
+    assert ledger.settled_month("modal", credit(2.0)) == pytest.approx(5.0)
+    assert ledger.settled_month("modal", None) == pytest.approx(5.0)

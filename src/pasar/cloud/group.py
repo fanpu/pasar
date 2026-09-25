@@ -42,17 +42,12 @@ def headroom(ledger: Ledger, target: CloudTarget, credit: Credit | None = None,
     usable money, whatever its balance says, so anything but None is no headroom at all."""
     if health is not None:
         return 0.0
-    used = ledger.settled_month(target.name) + ledger.committed(target.name)
-    if credit is not None:
-        if credit.exhausted:
-            return 0.0
-        # The provider counts what pasar could not see — an image build, somebody else's job on
-        # the same account. pasar counts what has been promised but not yet billed. Neither is a
-        # superset of the other, so the larger of the two is the only safe figure. They are
-        # compared, never added, because they are two views of one cycle that need not even be
-        # the same window: Modal's is the UTC calendar month, the ledger's the local one, and
-        # another provider may bill on a cycle of its own.
-        used = max(used, credit.used)
+    if credit is not None and credit.exhausted:
+        return 0.0
+    # The larger of the ledger's settled figure and the provider's own (see
+    # `Ledger.settled_month` for why they are compared, never added), then what running
+    # attempts still hold: the same sum the launch gate and `pasar cloud` make.
+    used = ledger.settled_month(target.name, credit) + ledger.committed(target.name)
     # `claimed` is money for jobs that have not launched, so neither view has seen it yet: it
     # is added to whichever of the two is larger.
     return max(0.0, target.monthly_budget - used - claimed)

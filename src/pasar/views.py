@@ -316,7 +316,10 @@ def cloud_status_view(daemon, now: float, projection: dict) -> dict:
     """Everything `GET /api/cloud` and `pasar cloud` show: each configured target's budget, the
     most one job may spend on it over its whole life (`max_job_cost`), and its spend
     (`spent_today`/`spent_month` already include what's `committed` from jobs still running, the
-    same total the budget gate in `cloud.lane` checks against), its live rates, its GPUs as clean
+    same total the budget gate in `cloud.lane` checks against; `spent_month` is the larger of
+    pasar's ledger and the provider's own figure where pasard has read it — see
+    `Ledger.settled_month` — so it matches the account's dashboard rather than pasar's estimate
+    of it, while `spent_today` is the ledger's alone), its live rates, its GPUs as clean
     rows (`gpus`: name as `--gpu` accepts it, live $/hour, memory in GB, cheapest first — see
     `Daemon.cloud_gpus`), every job currently waiting on a person to approve it, and every
     *running* job whose own pace projects it past its approved run time (`needs_time`) — a
@@ -354,10 +357,11 @@ def cloud_status_view(daemon, now: float, projection: dict) -> dict:
     for name, target in sorted(daemon.cfg.clouds.items(), key=lambda kv: kv[1].group):
         committed = daemon.ledger.committed(name)
         running = sum(1 for j in daemon.store.list_jobs(ACTIVE) if j.spec.target == name)
-        spent_today = daemon.ledger.settled_day(name) + committed
-        spent_month = daemon.ledger.settled_month(name) + committed
-        left = max(0.0, min(target.daily_budget - spent_today, target.monthly_budget - spent_month))
         credit = daemon.cached_credit(target)
+        spent_today = daemon.ledger.settled_day(name) + committed
+        spent_month = daemon.ledger.settled_month(
+            name, credit[1] if credit is not None else None) + committed
+        left = max(0.0, min(target.daily_budget - spent_today, target.monthly_budget - spent_month))
         targets.append({
             "name": name,
             "provider": target.provider,

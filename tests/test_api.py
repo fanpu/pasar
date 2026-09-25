@@ -440,12 +440,12 @@ def test_price_rise_leaves_the_old_ceiling_visible_while_awaiting(client, cloud_
 
 
 def test_submit_refused_when_estimate_exceeds_max_cost(client, cloud_daemon, cloud_cwd):
-    # The estimate at the default 1h --time and the fake target's rates is $5.28; a --max-cost
+    # The estimate at the default 1h --time and the fake target's rates is $4.14; a --max-cost
     # below that is a mistake worth catching before anything is even priced for approval.
     r = submit_cloud(client, cloud_cwd, max_cost=2.00)
     assert r.status_code == 422
     detail = r.json()["detail"]
-    assert "$5.28" in detail and "$2.00" in detail
+    assert "$4.14" in detail and "$2.00" in detail
     assert cloud_daemon.store.list_jobs() == []  # nothing was created
 
 
@@ -525,7 +525,7 @@ def test_a_capped_job_shows_the_shorter_run_its_cap_buys(client, cloud_daemon, c
     # view has to say how much time, not just repeat the dollar figure back.
     capped = submit_cloud(client, cloud_cwd, max_cost=6.00).json()["cloud"]
     assert capped["full_seconds"] == 5400        # a 1h estimate x the target's 1.5 timeout factor
-    assert capped["approved_seconds"] == 4092    # what $6 buys at $5.278/h
+    assert capped["approved_seconds"] == 5219    # what $6 buys at $4.138/h
     assert capped["user_capped"] is True
     plain = submit_cloud(client, cloud_cwd).json()["cloud"]
     assert plain["approved_seconds"] == plain["full_seconds"] == 5400
@@ -533,12 +533,12 @@ def test_a_capped_job_shows_the_shorter_run_its_cap_buys(client, cloud_daemon, c
 
 def test_price_rise_above_the_users_cap_bounces_to_awaiting(client, cloud_daemon, cloud_provider,
                                                              cloud_cwd, monkeypatch, clock):
-    # --max-cost of $9 does not bind at approval (the automatic ceiling, ~$7.92, is lower), so
+    # --max-cost of $9 does not bind at approval (the automatic ceiling, ~$6.21, is lower), so
     # the approved ceiling here is that automatic figure, same as without a --max-cost at all.
     job_id = submit_cloud(client, cloud_cwd, max_cost=9.00).json()["id"]
     client.post(f"/api/jobs/{job_id}/approve")
     ceiling = cloud_daemon.store.approvals(job_id)[0]["max_cost"]
-    assert ceiling == pytest.approx(7.92, abs=0.01)
+    assert ceiling == pytest.approx(6.21, abs=0.01)
     # Rates rise enough that the live, uncapped ceiling would be ~$10.99 — above the $9 cap,
     # which is therefore what the relaunch is priced at. That capped $9 is still above what was
     # actually approved (~$7.92), so the job must bounce back rather than launch at it unseen.
