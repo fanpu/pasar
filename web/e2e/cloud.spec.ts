@@ -80,8 +80,8 @@ test("reject asks first, and Keep it keeps the job waiting", async ({ page, requ
   expect(await stateOf(request, id)).toBe("cancelled");
 });
 
-// Where the lane screenshots go: the repository's own private/mockups unless told otherwise.
-const MOCKUPS = process.env.PASAR_MOCKUPS ?? path.join(REPO_ROOT, "private/mockups");
+// Where the lane screenshots go: web/test-results/screenshots (git-ignored) unless told otherwise.
+const MOCKUPS = process.env.PASAR_MOCKUPS ?? path.join(REPO_ROOT, "web/test-results/screenshots");
 
 function schedule(page: Page) {
   return page.locator(".sec", { has: page.getByRole("heading", { name: /^Schedule/ }) });
@@ -140,7 +140,7 @@ test.describe("phone width", () => {
     expect(box!.width).toBeGreaterThanOrEqual(150);
 
     await page.getByRole("region", { name: "Cloud" }).screenshot({
-      path: path.join(REPO_ROOT, "private/mockups/cloud-mobile.png"),
+      path: path.join(MOCKUPS, "cloud-mobile.png"),
     });
   });
 

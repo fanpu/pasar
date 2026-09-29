@@ -75,7 +75,7 @@ GPU_NAMES = {
 
 # Memory in GB, keyed by the name in GPU_NAMES.values() / gpu_rows' own fallback spelling —
 # i.e. the name a row is shown under, not the rate key's. Every figure here is checked against
-# Modal's published GPU list (see .superpowers/sdd/2026-09-23-cloud-guidance/gpu-specs.md): T4
+# Modal's published GPU list (as of September 2026; sources under agents-cloud.md's table): T4
 # 16GB GDDR6, L4 24GB GDDR6, A10 24GB GDDR6 (Modal states 96GB across 4 GPUs, i.e. 24GB each),
 # L40S 48GB (Modal states this directly), A100-40GB/A100-80GB in their own names, RTX-PRO-6000
 # 96GB (Modal's own blog post), H100 80GB and H200 141GB (Modal confirms both are the SXM
