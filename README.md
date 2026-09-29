@@ -4,7 +4,7 @@ A friendly GPU job scheduler for a single machine that is designed for agents
 
 *Pasar* is Malay for "market", a nod to *pasar malams*, "night markets" that
 are popular in Singapore (and also Malaysia and Indonesia). Unlike a literal
-pasar malams, here jobs bid for time on the GPU to determine what to run next.
+pasar malam, here jobs bid for time on the GPU to determine what to run next.
 
 ![The pasar dashboard: memory pool and GPU tiles, the schedule of running and projected jobs, and the job table](docs/screenshot.webp)
 
