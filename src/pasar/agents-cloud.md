@@ -5,7 +5,7 @@ it at `/llms-cloud.txt`. The main guide (`pasar guide`) covers everything else. 
 you propose cloud work to the user, and again before you submit any.
 
 `pasar submit --on TARGET --gpu TYPE` runs a job on a rented GPU at a configured cloud target
-(today, Modal) instead of the local GB10. The job keeps the same record, logs, progress,
+(today, Modal) instead of the local GPU. The job keeps the same record, logs, progress,
 checkpoints, `pasar wait` and `pasar cancel` as a local one. It also costs real money.
 
 ## The rules
@@ -31,7 +31,7 @@ checkpoints, `pasar wait` and `pasar cancel` as a local one. It also costs real 
 
 ## Don't hold back an idea because it is slow here
 
-An experiment worth doing is worth proposing, even if it would take days on the GB10. Don't
+An experiment worth doing is worth proposing, even if it would take days locally. Don't
 silently drop it. Don't shrink it until it fits in an afternoon, and don't quietly swap in a
 weaker version. Propose it as it should be run, with the cloud route and its napkin math as the
 option, and let the user decide. Say what you would run locally instead if they say no.
@@ -40,19 +40,22 @@ Proposing is free. Only running costs money, and running needs the user's yes.
 
 ## What a cloud GPU buys
 
-Speed. The GB10 has a lot of memory (128 GB, shared with the CPU) but a fraction of a datacenter
-GPU's compute and memory bandwidth. Compute-bound training runs several times faster on an
-H100-class card, so a run that takes a day here can finish in hours.
+Speed, when the local GPU is a workstation or desktop card. A GB10, for example, has a lot of
+memory (128 GB, shared with the CPU) but a fraction of a datacenter GPU's compute and memory
+bandwidth. Compute-bound training runs several times faster on an H100-class card, so a run that
+takes a day there can finish in hours.
 
-What it doesn't buy: memory. Only the H200, B200 and B300 have more than the GB10. A job that
-only fits here because of the unified memory needs one of those, or sharding across several GPUs.
+What it may not buy: memory. Compare the local card's memory with the table: only the H200, B200
+and B300 have more than a GB10's 128 GB. A job that only fits locally because of unified memory
+needs one of those, or sharding across several GPUs.
 
-Figures for napkin math, not benchmarks. The GB10 row is what it achieved here. Every other row
-is the vendor's listed peak, of which real work reaches only part (see the napkin math):
+Figures for napkin math, not benchmarks. The GB10 row is what one GB10 achieved, as an example
+of a local card measured the same way. Every other row is the vendor's listed peak, of which real
+work reaches only part (see the napkin math):
 
 | GPU (`--gpu`) | Memory (GB) | Dense BF16 TFLOPS | Bandwidth (GB/s) |
 |---|---|---|---|
-| GB10 (local) | 128 unified | ~88 achieved here on large BF16 matmuls (NVIDIA publishes none) | ~240 achieved here (vendor: 273) |
+| GB10 (example local GPU) | 128 unified | ~88 achieved on large BF16 matmuls (NVIDIA publishes none) | ~240 achieved (vendor: 273) |
 | `T4` | 16 | 65 (FP16: T4 has no BF16) | 300 |
 | `L4` | 24 | 121 | 300 |
 | `A10` | 24 | 125 | 600 |
@@ -100,7 +103,7 @@ sweep is one ask, with the per-job and the total cost.
 ## Choosing a GPU
 
 1. **Memory first.** Weights, gradients, optimizer state and activations must all fit, with
-   headroom. Measure peak memory on the GB10 (`peak` in `pasar show --json`), or work it out:
+   headroom. Measure peak memory on a local run (`peak` in `pasar show --json`), or work it out:
    BF16 weights take 2 bytes per parameter, and full training with Adam roughly 16 bytes per
    parameter before activations.
 2. **Then the cheapest card that fits and is fast enough.** Cost is rate × time, so a faster card
@@ -116,11 +119,12 @@ sweep is one ask, with the per-job and the total cost.
 
 - **Speedup.** Use the column that limits the job (TFLOPS for large-batch, matmul-heavy training;
   bandwidth for small batches, decoding and optimizer-heavy steps), in two steps:
-  1. Compare like for like. The GB10 row is achieved, the others are peak, and a datacenter card
-     reaches roughly two-thirds of its listed peak on real matmuls (bandwidth usually fares a bit
-     better; two-thirds stays on the safe side). So the ratio is the cloud figure × 2/3 ÷ the
-     GB10's: an H100 is 989 × 2/3 ÷ 88 ≈ 7.5× the GB10, an A100 312 × 2/3 ÷ 88
-     ≈ 2.4×.
+  1. Compare like for like. The cloud rows are peak, and a datacenter card reaches roughly
+     two-thirds of its listed peak on real matmuls (bandwidth usually fares a bit better;
+     two-thirds stays on the safe side). So the ratio is the cloud figure × 2/3 ÷ what the local
+     GPU achieves. Measure that (time a few large BF16 matmuls, 2n³ FLOPs each, as a short pasar
+     job), or failing that take two-thirds of its vendor peak. Against the GB10 row, an H100 is
+     989 × 2/3 ÷ 88 ≈ 7.5×, an A100 312 × 2/3 ÷ 88 ≈ 2.4×.
   2. Discount that for the parts of a real job a faster GPU doesn't speed up: data loading,
      Python, small kernels. Taking about two-thirds of it again is a fair first guess for a
      training loop that keeps the GPU busy; take less if it doesn't. The H100 comes out near 5×.
@@ -138,8 +142,8 @@ sweep is one ask, with the per-job and the total cost.
 - **Ceiling.** One approval lets an attempt run up to the target's `timeout_factor` × `--time`
   (1.5 × by default), unless `--max-cost` or what is left of the job cap stops it sooner.
 
-**Worked example.** The speed ratios come from the table; the job's timings and the prices are
-illustrative, not real rates or measurements.
+**Worked example,** on a GB10. The speed ratios come from the table; the job's timings and the
+prices are illustrative, not real rates or measurements.
 
 - A fine-tune timed at 1.1 s/step over 200 steps, with 20,000 steps to go: about 6 hours.
   `pasar ls` says it would start in about an hour, so the result is about 7 hours away.

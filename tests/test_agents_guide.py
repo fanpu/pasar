@@ -146,7 +146,7 @@ def test_wait_exit_codes_match_cli_constants():
 
 
 def test_the_cloud_topic_compares_the_gb10s_measured_speed_like_for_like():
-    # The GB10 row is what it achieved here; the other rows are vendor peaks. The guide has to
+    # The GB10 row is what one GB10 achieved; the other rows are vendor peaks. The guide has to
     # carry the measurement, not a placeholder, and say the two are not the same kind of figure.
     text = load_guide("cloud")
     assert "MEASURED_" not in text

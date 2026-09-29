@@ -85,7 +85,7 @@ that environment, so no quoting rules of systemd environment files apply.
 
 ## Memory model
 
-The target host is an NVIDIA GB10 with **unified memory**: CPU and GPU share one ~121 GiB pool, and NVIDIA tools report no separate GPU memory total. We measured on this box that:
+pasar was first built for an NVIDIA GB10 with **unified memory**: CPU and GPU share one ~121 GiB pool, and NVIDIA tools report no separate GPU memory total. We measured on that box that:
 
 - CUDA allocations are **not** charged to the process's cgroup. A 4 GiB `torch` allocation left `memory.current` at 0.36 GiB, and `MemoryMax=3G` did not stop it.
 - NVML **does** report per-process GPU memory (4292 MiB for that process).

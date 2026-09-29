@@ -1,6 +1,7 @@
 # pasar: agent guide
 
-pasar is a job scheduler for one GPU machine (an NVIDIA GB10 with unified CPU/GPU memory). Jobs
+pasar is a job scheduler for one GPU machine (a discrete GPU, or one with unified CPU/GPU memory
+such as an NVIDIA GB10). Jobs
 carry a **bid** (an integer priority, default **1000**); bids are free and set the queue order:
 higher bids go first. A job may also **preempt** (stop) lower-bid running jobs to run now, but
 only if it asks to with `--preempt`. A job takes the **whole GPU** by default (recommended), or a
@@ -248,9 +249,9 @@ real money, so these rules are hard:
   pasard's config: ask them, and don't work around it.
 - **Always pass `--max-cost`**, the dollars one attempt may spend.
 
-**Don't hold back an experiment because it would be slow here.** The GB10 has plenty of memory
-but a fraction of a datacenter GPU's compute and bandwidth: a run that takes a day here may take
-hours on a rented H100. If an experiment is worth doing, propose it even if it would take days
+**Don't hold back an experiment because it would be slow here.** A workstation GPU (a GB10, say)
+can have plenty of memory but a fraction of a datacenter GPU's compute and bandwidth: a run that
+takes a day there may take hours on a rented H100. If an experiment is worth doing, propose it even if it would take days
 locally. Don't drop it, shrink it to fit, or quietly swap in a weaker version. Propose it with the
 cloud route and its napkin math (GPU, time, cost), and let the user decide. Proposing is free;
 running costs money and needs the user's yes.
