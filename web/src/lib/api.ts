@@ -1,5 +1,5 @@
 import type {
-  ClusterSnapshot, CpuSnapshot, ModalQueueSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
+  ClusterSnapshot, CpuSnapshot, ModalQueueSnapshot, SpendSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
   SparkMap, SubmitBody,
 } from "./types";
 
@@ -86,6 +86,9 @@ export function getSparks(ids: number[], machine: string | null = null): Promise
 }
 export function getModalQueue(signal: AbortSignal): Promise<ModalQueueSnapshot> {
   return request("GET", "/api/modal-queue", undefined, signal);
+}
+export function getSpend(signal: AbortSignal): Promise<SpendSnapshot | null> {
+  return request("GET", "/api/spend", undefined, signal);
 }
 export function getCpu(signal: AbortSignal): Promise<CpuSnapshot> {
   return request("GET", "/api/cpu", undefined, signal);

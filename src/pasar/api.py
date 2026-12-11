@@ -2,8 +2,8 @@
 
 import asyncio
 import json
-import os
 import math
+import os
 import shlex
 import shutil
 import time
@@ -31,6 +31,7 @@ from pasar.guide import load_guide
 from pasar.mascot import manifest, resolve, resolve_builtin, resolve_job
 from pasar.metrics import Prometheus
 from pasar.models import TERMINAL, JobSpec, State
+from pasar.spend import Spend
 from pasar.units import parse_duration, parse_size
 from pasar.views import (
     attempt_view,
@@ -598,6 +599,12 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
                           snapshot=None, submit_gpu=None):
     recorder = CpuRecorder() if recorder is None else recorder
     cluster = Cluster(cfg.cluster) if cluster is None else cluster
+    spend = Spend()
+
+    @app.get("/api/spend")
+    def spend_view():
+        """Modal spend per account from the usage tracker's cache file, or null without one."""
+        return spend.view()
 
     @app.get("/api/cpu")
     def cpu_status():

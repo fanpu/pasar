@@ -231,6 +231,26 @@ export interface ModalAccount {
   holders: ModalQueueJob[];
   waiters: ModalQueueJob[];
 }
+/** `GET /api/spend`: the usage tracker's last read, one row per workspace. */
+export interface SpendAccount {
+  name: string;
+  aliases: string[];
+  error: boolean;
+  /** Usage at list price, before credits. */
+  metered: number | null;
+  /** What the account is charged after credits. */
+  billed: number | null;
+  credits_used: number | null;
+  /** Credits this account is allowed to spend this month. */
+  credits_spend_limit: number | null;
+}
+export interface SpendSnapshot {
+  status: "fresh" | "stale" | "unknown";
+  link: string | null;
+  month: string | null;
+  as_of: number | null;
+  accounts: SpendAccount[];
+}
 export interface ModalQueueSnapshot {
   accounts: ModalAccount[];
 }

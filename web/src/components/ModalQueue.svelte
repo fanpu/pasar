@@ -1,6 +1,7 @@
 <script lang="ts">
-  import type { ModalAccount, ModalQueueSnapshot } from "../lib/types";
-  import type { QueuePoll } from "../lib/queuepoll.svelte";
+  import type { ModalAccount, ModalQueueSnapshot, SpendSnapshot } from "../lib/types";
+  import { QueuePoll } from "../lib/queuepoll.svelte";
+  import { getSpend } from "../lib/api";
   import { dur } from "../lib/format";
   import StatePill from "./StatePill.svelte";
 
@@ -10,6 +11,15 @@
   const busy = $derived(accounts.filter((a) => a.holders.length || a.waiters.length));
   const idle = $derived(accounts.filter((a) => !a.holders.length && !a.waiters.length));
   const now = $derived((poll.updated?.getTime() ?? Date.now()) / 1000);
+
+  // The tracker's file changes every few minutes, so a slow poll is enough.
+  const spendPoll = new QueuePoll<SpendSnapshot | null>(getSpend, true, 60_000);
+  $effect(() => {
+    spendPoll.refresh();
+    return () => spendPoll.stop();
+  });
+  const spend = $derived(spendPoll.snapshot);
+  const usd = (v: number | null) => (v === null ? "–" : `$${v.toFixed(2)}`);
 
   type Row = ModalAccount["holders"][number] & { state: "running" | "queued"; place: string; why?: string };
 
@@ -82,6 +92,37 @@
         {idle.map((a) => a.aliases.length ? `${a.name} (${a.aliases.join(", ")})` : a.name).join(" · ")}
       </p>
     {/if}
+    {#if spend}
+      <div class="spend">
+        <div class="ahead">
+          <b>Spend{spend.month ? ` · ${spend.month}` : ""}</b>
+          <span class="small" class:warn={spend.status !== "fresh"}>
+            {spend.status === "unknown" ? "tracker data unavailable" : `${spend.status === "stale" ? "stale · " : ""}as of ${dur(Math.max(0, now - (spend.as_of ?? now)))} ago`}
+          </span>
+          <span class="spacer"></span>
+          {#if spend.link}<a class="small" href={spend.link} target="_blank" rel="noopener">tracker ↗</a>{/if}
+        </div>
+        {#if spend.accounts.length}
+          <table class="small">
+            <thead><tr><th>account</th><th>metered</th><th>billed after credits</th><th>credits used / allowed</th></tr></thead>
+            <tbody>
+              {#each spend.accounts as a (a.name)}
+                <tr>
+                  <td><b>{a.name}</b>{#if a.aliases.length} <span class="faint">also {a.aliases.join(", ")}</span>{/if}</td>
+                  {#if a.error}
+                    <td colspan="3" class="warn">could not be read</td>
+                  {:else}
+                    <td>{usd(a.metered)}</td>
+                    <td>{usd(a.billed)}</td>
+                    <td>{usd(a.credits_used)} / {usd(a.credits_spend_limit)}</td>
+                  {/if}
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+      </div>
+    {/if}
   </section>
 {/if}
 
@@ -96,6 +137,11 @@
   .jobs { list-style: none; margin: 6px 0 0; padding: 0; }
   .jobs li { display: flex; align-items: center; gap: 8px; padding: 5px 0; flex-wrap: wrap; }
   .idle { margin: 6px 0 0; }
+  .spend { border-top: 1.5px solid #f7eff3; margin-top: 8px; padding: 10px 2px 0; }
+  .spend table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  .spend th { text-align: left; font-weight: 800; color: var(--ink-2); padding: 2px 8px 4px 0; }
+  .spend td { padding: 3px 8px 3px 0; overflow-wrap: anywhere; }
+  .spend td:not(:first-child), .spend th:not(:first-child) { text-align: right; white-space: nowrap; }
   .mtag { font-size: 10px; font-weight: 900; color: var(--ink-2); border: 1.5px solid var(--line-2); border-radius: 99px; padding: 0 6px; line-height: 1.4; }
   summary { cursor: pointer; margin-top: 4px; font-weight: 800; }
   .jname { font-weight: 800; overflow-wrap: anywhere; }
