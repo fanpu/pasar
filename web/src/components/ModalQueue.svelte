@@ -6,6 +6,8 @@
 
   let { poll }: { poll: QueuePoll<ModalQueueSnapshot> } = $props();
   const accounts = $derived(poll.snapshot?.accounts ?? []);
+  const busy = $derived(accounts.filter((a) => a.holders.length || a.waiters.length));
+  const idle = $derived(accounts.filter((a) => !a.holders.length && !a.waiters.length));
   const now = $derived((poll.updated?.getTime() ?? Date.now()) / 1000);
 
   type Row = ModalAccount["holders"][number] & { state: "running" | "queued"; place: string };
@@ -36,7 +38,7 @@
       <span class="spacer"></span>
       {#if poll.failed}<span class="small warn" role="status">update failed · showing the last read</span>{/if}
     </h3>
-    {#each accounts as account (account.name)}
+    {#each busy as account (account.name)}
       <div class="acct">
         <div class="ahead">
           <b>{account.name}</b>
@@ -60,6 +62,12 @@
         {/if}
       </div>
     {/each}
+    {#if idle.length}
+      <p class="small dim idle">
+        {busy.length ? "Idle" : "All idle"}, 0 / {idle[0].limit} running:
+        {idle.map((a) => a.aliases.length ? `${a.name} (${a.aliases.join(", ")})` : a.name).join(" · ")}
+      </p>
+    {/if}
   </section>
 {/if}
 
@@ -73,6 +81,7 @@
   .cells i.on { background: var(--cloud-ic); }
   .jobs { list-style: none; margin: 6px 0 0; padding: 0; }
   .jobs li { display: flex; align-items: center; gap: 8px; padding: 5px 0; flex-wrap: wrap; }
+  .idle { margin: 6px 0 0; }
   summary { cursor: pointer; margin-top: 4px; font-weight: 800; }
   .jname { font-weight: 800; overflow-wrap: anywhere; }
   .ctx { overflow-wrap: anywhere; }
