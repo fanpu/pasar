@@ -317,8 +317,8 @@ def test_provider_from_group_is_false_without_a_group(tmp_path):
     ('[cluster]\nname = "mini"\npeers = { mini = "http://127.0.0.1:8750" }\n', "own name"),
     ('[cluster]\nname = "mini"\npeers = { spark = "spark.example.ts.net" }\n', "URL"),
     ('[cluster]\nname = "mini"\nleader = "spark"\n', "unknown config keys"),
-    ('[cluster]\nname = "mini"\npeers = { fake = "https://fake.example.ts.net" }\n'
-     '[clouds.fake]\nbudget.daily = 5\n', "ambiguous"),
+    (('[cluster]\nname = "mini"\npeers = { fake = "https://fake.example.ts.net" }\n'
+      '[clouds.fake]\nbudget.daily = 5\n'), "ambiguous"),
     ('[cluster]\nname = "fake"\n[clouds.fake]\nbudget.daily = 5\n', "ambiguous"),
 ])
 def test_cluster_config_rejects_clashes_and_bad_peers(tmp_path, content, match):

@@ -133,7 +133,7 @@ def _cluster(raw: dict) -> ClusterConfig:
         raise ValueError(f"cluster.name must be a non-empty string, got {name!r}")
     peers = raw.get("peers", {})
     if not isinstance(peers, dict):
-        raise ValueError("cluster.peers must be a table of name = URL")
+        raise ValueError("cluster.peers must be a table of name = URL")  # noqa: TRY004
     for peer, url in peers.items():
         if peer == name:
             raise ValueError(f"cluster peer {peer!r} has this machine's own name")
