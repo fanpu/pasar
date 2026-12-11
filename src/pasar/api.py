@@ -3,6 +3,8 @@
 import asyncio
 import json
 import math
+import shlex
+import shutil
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -19,7 +21,7 @@ from fastapi.responses import (
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from pasar import __version__, cpu, modal_accounts
+from pasar import __version__, cpu, modal_accounts, remote
 from pasar.cluster import Cluster
 from pasar.config import Config
 from pasar.cpu_history import CpuRecorder, _cpu_identity
@@ -91,6 +93,39 @@ class SubmitBody(BaseModel):
     max_cost: float | None = Field(default=None, ge=0)
 
     _bounded_mixed = field_validator("time", "mem", "grace")(_bounded)
+
+
+class RemoteJobBody(BaseModel):
+    """The first line of `POST /api/remote/jobs`: a job sent from another machine, whose code
+    follows as a tar. `rel_cwd` is the working directory inside that code."""
+    argv: list[str] = Field(min_length=1)
+    time: str | int
+    cpu: bool = False
+    origin: str = ""
+    rel_cwd: str = "."
+    name: str = ""
+    note: str = ""
+    tags: list[str] = []
+    submitter: str = ""
+    mem: str | int | None = None
+    bid: int | None = Field(default=None, ge=0, le=_MAX_INT)
+    preempt: bool = False
+    preemptible: bool = True
+    grace: str | int | None = None
+    retries: int = Field(default=0, ge=0, le=_MAX_INT)
+
+    _bounded_mixed = field_validator("time", "mem", "grace")(_bounded)
+
+
+class CpuJobBody(BaseModel):
+    """A CPU job for this machine's queue, run in place in `cwd`."""
+    argv: list[str] = Field(min_length=1)
+    time: str | int
+    cwd: str
+    name: str = ""
+
+    _bounded_time = field_validator("time")(_bounded)
+    _absolute_cwd = field_validator("cwd")(_absolute)
 
 
 class PatchBody(BaseModel):
@@ -430,8 +465,29 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
     async def llms_cloud_txt():
         return PlainTextResponse(load_guide("cloud"))
 
+    def _remote_workdir(job_id: int) -> Path:
+        if daemon.job(job_id).state not in TERMINAL:
+            raise HTTPException(409, f"job {job_id} has not finished; pull it once it has")
+        record = remote.find("gpu", job_id)
+        if record is None or not record.get("workdir"):
+            raise HTTPException(404, f"job {job_id} was not sent from another machine, or its "
+                                     "work directory was already removed")
+        return record
+
+    @app.get("/api/jobs/{job_id}/workdir")
+    async def gpu_workdir(job_id: int):
+        """The work directory of a job sent here from another machine, as a tar."""
+        record = _remote_workdir(job_id)
+        return StreamingResponse(remote.tar_stream(Path(record["workdir"])),
+                                 media_type="application/x-tar")
+
+    @app.delete("/api/jobs/{job_id}/workdir")
+    async def gpu_workdir_delete(job_id: int):
+        remote.remove_workdir(_remote_workdir(job_id))
+        return {"deleted": True}
+
     _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=True, recorder=cpu_recorder,
-                          cluster=cluster, snapshot=snapshot)
+                          cluster=cluster, snapshot=snapshot, submit_gpu=submit)
     return app
 
 
@@ -458,7 +514,7 @@ def _modal_identity(row: dict) -> dict:
 
 def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, gpu_dashboard: bool,
                           recorder: CpuRecorder | None, cluster: Cluster | None = None,
-                          snapshot=None):
+                          snapshot=None, submit_gpu=None):
     recorder = CpuRecorder() if recorder is None else recorder
     cluster = Cluster(cfg.cluster) if cluster is None else cluster
 
@@ -473,12 +529,189 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
                 recorder.sample()
         except (OSError, ValueError):
             raise HTTPException(503, "Cannot read the CPU queue") from None
+        started = {r["cpu_id"]: r for r in remote.records() if r.get("kind") == "cpu"}
+        jobs = []
+        for job in recorder.jobs():
+            record = started.get(job["id"])
+            # `origin`: the machine a job was sent from. `logs`: GET .../logs has its output.
+            jobs.append({**job, "origin": (record or {}).get("origin") or None,
+                         "logs": bool(record and Path(record["log"]).exists())})
         return {
             "gpu_dashboard": gpu_dashboard,
             "capacity": asdict(capacity) if capacity else None,
             "host": recorder.host(),
-            "jobs": recorder.jobs(),
+            "jobs": jobs,
         }
+
+    def _start_cpu(*, ref: str, run_dir: Path, cwd: Path, argv: list[str], time_, name: str,
+                   origin: str, workdir: Path | None) -> dict:
+        try:
+            seconds = parse_duration(time_)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        name = name or Path(argv[0]).name or "job"
+        proc = remote.spawn_cpu(ref=ref, run_dir=run_dir, cwd=cwd, argv=argv, name=name,
+                                time_=f"{seconds}s", queue_dir=recorder.directory)
+        record = {"ref": ref, "kind": "cpu", "origin": origin, "pid": proc.pid,
+                  "workdir": str(workdir) if workdir else None,
+                  "log": str(run_dir / remote.LOG_NAME), "cpu_id": None,
+                  "created_at": time.time()}
+        remote.save(record)
+        found = remote.wait_for_cpu_id(recorder, proc)
+        if found is None:
+            if proc.poll() is not None:
+                raise HTTPException(422, "the CPU job ended before it queued:\n"
+                                         + remote.log_tail(record))
+            raise HTTPException(504, f"the CPU job did not queue within "
+                                     f"{remote.CPU_ID_WAIT_S:g} s; its log is {record['log']}")
+        record["cpu_id"] = found["id"]
+        remote.save(record)
+        job = next(j for j in recorder.jobs() if j["id"] == found["id"])
+        return {"machine": cluster.name, "kind": "cpu", "id": found["id"], "ref": ref, "job": job}
+
+    @app.post("/api/cpu/jobs", status_code=201)
+    def cpu_submit(body: CpuJobBody):
+        """Queue a background CPU job on this machine, run in place in `cwd`."""
+        if not Path(body.cwd).is_dir():
+            raise HTTPException(422, f"working directory does not exist: {body.cwd}")
+        ref = remote.new_ref()
+        return _start_cpu(ref=ref, run_dir=remote.default_directory() / ref, cwd=Path(body.cwd),
+                          argv=body.argv, time_=body.time, name=body.name, origin="",
+                          workdir=None)
+
+    @app.post("/api/remote/jobs", status_code=201)
+    async def remote_submit(request: Request):
+        """A job from another machine: one JSON line (RemoteJobBody), a newline, then a tar of
+        its code. The code is unpacked under this machine's state directory and the job runs
+        there, a GPU job through this machine's queue and a CPU job through its CPU slots."""
+        directory = remote.default_directory()
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ref = remote.new_ref()
+        tar_path, workdir = directory / f".{ref}.tar", directory / ref
+        head, body, size, out = b"", None, 0, None
+        try:
+            async for chunk in request.stream():
+                if body is None:
+                    head += chunk
+                    if b"\n" not in head:
+                        if len(head) > remote.HEADER_MAX:
+                            raise HTTPException(400, "the job line is missing or too long")
+                        continue
+                    line, chunk = head.split(b"\n", 1)
+                    try:
+                        body = RemoteJobBody.model_validate_json(line)
+                    except ValueError as exc:
+                        raise HTTPException(422, f"bad job line: {exc}") from None
+                    if not body.cpu and submit_gpu is None:
+                        raise HTTPException(400, f"{cluster.name} has no GPU queue (its pasard "
+                                                 "serves CPU jobs only); send GPU jobs to a "
+                                                 "machine with a GPU, or add --cpu")
+                    out = tar_path.open("wb")
+                size += len(chunk)
+                if size > remote.BODY_MAX:
+                    raise HTTPException(413, f"bundle is over the "
+                                             f"{remote.BODY_MAX // (1 << 20)} MiB limit")
+                out.write(chunk)
+            if body is None:
+                raise HTTPException(400, "the job line is missing")
+            out.close()
+            try:
+                await asyncio.to_thread(remote.extract, tar_path, workdir)
+            except remote.BundleRejected as exc:
+                raise HTTPException(400, str(exc)) from None
+            rel = Path(body.rel_cwd)
+            cwd = (workdir / rel).resolve()
+            if rel.is_absolute() or not cwd.is_relative_to(workdir.resolve()) or not cwd.is_dir():
+                raise HTTPException(400, f"working directory {body.rel_cwd!r} is not inside the "
+                                         "bundle")
+            if body.cpu:
+                return await asyncio.to_thread(
+                    _start_cpu, ref=ref, run_dir=workdir, cwd=cwd, argv=body.argv,
+                    time_=body.time, name=body.name, origin=body.origin, workdir=workdir)
+            submitter = f"{body.submitter}@{body.origin}" if body.origin else body.submitter
+            command = body.argv[0] if len(body.argv) == 1 else shlex.join(body.argv)
+            job = await submit_gpu(SubmitBody(
+                command=command, time=body.time, cwd=str(cwd), mem=body.mem, bid=body.bid,
+                preempt=body.preempt, preemptible=body.preemptible, grace=body.grace,
+                retries=body.retries, name=body.name, note=body.note, tags=body.tags,
+                submitter=submitter))
+            remote.save({"ref": ref, "kind": "gpu", "origin": body.origin, "job_id": job["id"],
+                         "workdir": str(workdir), "created_at": time.time()})
+            return {"machine": cluster.name, "kind": "gpu", "id": job["id"], "ref": ref,
+                    "job": job}
+        except BaseException:
+            if not (directory / f"{ref}.json").exists():
+                shutil.rmtree(workdir, ignore_errors=True)
+            raise
+        finally:
+            if out is not None:
+                out.close()
+            tar_path.unlink(missing_ok=True)
+
+    def _cpu_job(job_id: int) -> dict:
+        job = recorder.record(job_id)
+        if job is None:
+            raise HTTPException(404, f"no CPU job {job_id}")
+        return job
+
+    def _live(job: dict) -> bool:
+        """Whether a lease or ticket in the queue right now belongs to `job`'s process."""
+        if job["state"] == "ended" or job.get("pid") is None:
+            return False
+        snap = cpu.status(recorder.directory)
+        for row in snap["holders"] + snap["waiters"]:
+            labels = _cpu_identity(row)
+            if (row.get("pid") == job["pid"] and labels["name"] == job.get("name")
+                    and labels["run"] == job.get("run")):
+                return True
+        return False
+
+    @app.post("/api/cpu/jobs/{job_id}/cancel")
+    def cpu_cancel(job_id: int):
+        """SIGTERM a running or queued CPU job: the process holding its lease or ticket."""
+        recorder.sample()
+        job = _cpu_job(job_id)
+        if not _live(job):
+            raise HTTPException(409, f"CPU job {job_id} is not running or queued")
+        record = remote.find("cpu", job_id)
+        remote.signal_cpu_job(job["pid"], spawned=bool(record and record.get("pid") == job["pid"]))
+        recorder.sample()
+        return next(j for j in recorder.jobs() if j["id"] == job_id)
+
+    def _cpu_record(job_id: int) -> dict:
+        record = remote.find("cpu", job_id)
+        if record is None:
+            raise HTTPException(404, f"CPU job {job_id} was not started by pasard (pasar submit "
+                                     "--cpu), so it has no kept output")
+        return record
+
+    @app.get("/api/cpu/jobs/{job_id}/logs")
+    def cpu_logs(job_id: int, offset: int = Query(0, ge=0)):
+        record = _cpu_record(job_id)
+        text, new_offset = _read_chunk(Path(record["log"]), offset)
+        return {"text": text, "offset": new_offset}
+
+    def _cpu_workdir(job_id: int) -> dict:
+        record = _cpu_record(job_id)
+        if not record.get("workdir"):
+            raise HTTPException(404, f"CPU job {job_id} ran in place, or its work directory "
+                                     "was already removed")
+        recorder.sample()
+        if _live(_cpu_job(job_id)):
+            raise HTTPException(409, f"CPU job {job_id} has not finished; pull it once it has")
+        return record
+
+    @app.get("/api/cpu/jobs/{job_id}/workdir")
+    def cpu_workdir(job_id: int):
+        """The work directory of a CPU job sent here from another machine, as a tar."""
+        record = _cpu_workdir(job_id)
+        return StreamingResponse(remote.tar_stream(Path(record["workdir"])),
+                                 media_type="application/x-tar")
+
+    @app.delete("/api/cpu/jobs/{job_id}/workdir")
+    def cpu_workdir_delete(job_id: int):
+        remote.remove_workdir(_cpu_workdir(job_id))
+        return {"deleted": True}
 
     @app.get("/api/modal-queue")
     def modal_queue():
@@ -511,7 +744,7 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
                              "cpu": await _or_none(cpu_status),
                              "modal": await _or_none(modal_queue)})
 
-    @app.api_route("/api/machines/{name}/{path:path}", methods=["GET", "POST", "PATCH"])
+    @app.api_route("/api/machines/{name}/{path:path}", methods=["GET", "POST", "PATCH", "DELETE"])
     async def machine_proxy(name: str, path: str, request: Request):
         """Writes go to the machine that owns the job: forward to its `/api/{path}`."""
         return await cluster.forward(name, path, request)

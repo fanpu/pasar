@@ -663,3 +663,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> i
     except ApiError as e:
         print(f"pasar: {e}", file=sys.stderr)
         return EX_API
+
+
+if __name__ == "__main__":
+    sys.exit(main())

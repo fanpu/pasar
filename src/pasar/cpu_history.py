@@ -245,6 +245,15 @@ class CpuRecorder:
                 "est_kind": r.get("est_kind"), "cpu_pct": self._cpu.get(r["id"]),
             } for r in self._jobs]
 
+    def record(self, job_id: int) -> dict | None:
+        """The stored record behind job `job_id`, pid included."""
+        with self._lock:
+            return next((dict(r) for r in self._jobs if r["id"] == job_id), None)
+
+    def record_for_pid(self, pid: int) -> dict | None:
+        with self._lock:
+            return next((dict(r) for r in reversed(self._jobs) if r.get("pid") == pid), None)
+
     def host(self) -> dict:
         cpus, memory = self.cpus, self.memory
         return {

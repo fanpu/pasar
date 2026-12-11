@@ -209,15 +209,16 @@ def _env_key(files: dict[str, bytes]) -> str:
     return digest.hexdigest()[:16]
 
 
-def build_bundle(cwd: str, dest: Path, max_bytes: int) -> Bundle:
+def snapshot_code(cwd: str, dest: Path, max_bytes: int) -> tuple[str, str, int]:
+    """Tar the git-tracked and untracked-but-not-ignored files of `cwd`'s repository into
+    `dest`. Returns the repository root, `cwd` relative to it, and the files' total size."""
     try:
         root = _git(cwd, "rev-parse", "--show-toplevel").strip()
     except BundleError as e:
-        raise BundleError(f"cloud jobs must run inside a git repository: {e}") from None
+        raise BundleError(f"jobs that leave this machine must run inside a git repository: {e}") from None
     root_path = Path(root).resolve()
     rel_cwd = str(Path(cwd).resolve().relative_to(root_path))
     listed = _list_files(cwd)
-    env_files = _env_files(root_path)
     sizes = {}
     for name in listed:
         path = root_path / name
@@ -241,6 +242,14 @@ def build_bundle(cwd: str, dest: Path, max_bytes: int) -> Bundle:
                 tar.add(root_path / name, arcname=name)
             except FileNotFoundError:
                 raise BundleError(f"{name} disappeared while the bundle was being built") from None
+            except OSError as e:
+                raise BundleError(f"can't read {name} to bundle it: {e}") from None
+    return root, rel_cwd, total
+
+
+def build_bundle(cwd: str, dest: Path, max_bytes: int) -> Bundle:
+    root, rel_cwd, total = snapshot_code(cwd, dest, max_bytes)
+    env_files = _env_files(Path(root).resolve())
     return Bundle(dest, root, rel_cwd, EnvSpec(env_files, _env_key(env_files)), total)
 
 
