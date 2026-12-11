@@ -5,7 +5,7 @@ then shows every machine's GPUs, CPU slots, schedule and jobs, and `pasar submit
 can place a job on any other. Each machine keeps running its own queue exactly as it does alone,
 so a cluster of one is today's Pasar and losing a peer never stops local work.
 
-This page is the design. The sections marked *planned* are not built yet.
+This page is the design of what is built.
 
 ## The model
 
@@ -73,28 +73,72 @@ The dashboard keeps its layout. Each part gains a machine dimension.
 A peer that does not answer within a second keeps its last state on screen, greyed, with "last
 seen 14:02". Its jobs are not shown as failed, because the peer may still be running them.
 
-## Placing jobs on another machine *(planned)*
+## Placing jobs on another machine
 
 `pasar submit --on spark` runs the job on the `spark` machine. Its code travels the way a cloud
-job's does. Pasar bundles the git-tracked files of the working directory, as it does for
-`--on <cloud target>`, and uploads the bundle with the request. The target
-unpacks it into its own work directory and queues the job there like any local job. Results stay
-on that machine until `pasar pull spark·12` copies the job's output directory back.
+job's does. Pasar bundles the files of the working directory's git repository (tracked files and
+untracked ones that are not ignored), as it does for `--on <cloud target>`, and sends the bundle
+with the job through this machine's pasard to `POST /api/remote/jobs` on `spark`. That request
+body is one JSON line describing the job, a newline, then the tar.
 
-`--on` already names cloud targets and groups. Machine names share that namespace, and the config
-rejects a clash. The bundle has the same size limit as a cloud bundle (256 MiB by default).
+`spark` unpacks the bundle into `~/.local/state/pasar/remote/<ref>/`, where `<ref>` is a random
+id. It refuses absolute names, `..`, links that lead out of that directory, device files, and
+more than 256 MiB of file content, the same limit as a cloud bundle. The job then runs from the
+same relative directory inside the unpacked copy, queued like any job submitted on `spark`. Its
+submitter is recorded as `<user>@<machine it came from>`. The job runs with `spark`'s pasard
+environment, not the submitter's, because paths and tools differ between machines.
 
-`pasar submit --on any` lets Pasar choose. It asks every reachable machine when the job would start
-there. That is the start time the machine's dashboard already projects for queued jobs, from
-their time estimates and the free memory or CPU slots. Pasar submits to the earliest, and on a
-tie to the machine it is running on. A job that needs a GPU only considers machines with one.
+`pasar submit` prints the job as `spark·12`. A GPU job sent to a machine without a GPU, one whose
+pasard serves CPU jobs only, is refused with an error. `--on` naming this machine is an ordinary
+local submit. `--on` already names cloud targets and groups. Machine names share that namespace,
+and the config rejects a clash.
 
-## CPU jobs in the cluster *(planned)*
+Results stay on that machine. `pasar pull spark·12` fetches the job's unpacked directory, with
+everything the job wrote into it, once the job has finished. It lands in
+`./pasar-pulls/spark-12/` or the directory given with `--to`, which must be empty, and is
+unpacked with the same checks. Then the copy on `spark` is deleted, as a cloud pull deletes the
+remote copy, unless `--keep` is given. A directory nobody pulls stays on `spark` until someone
+removes it.
 
-`pasar cpu run` stays a foreground command on the machine where it is typed. To queue CPU work on
-another machine, `pasar submit --cpu --on <machine>` queues a background job that pasard runs
-through that machine's CPU slots, so it shares one first-in, first-out queue with that
-machine's `pasar cpu run` jobs and any other program that takes CPU slots through Pasar.
+`pasar submit --on any` lets Pasar choose. It reads `/api/cluster` on this machine and considers
+every reachable machine with a GPU, or with a CPU queue for `--cpu`. It prefers a machine that
+can start the job now: for a GPU job, one with at least the `--mem` request free (the whole
+pool when `--mem` is not given) and no local GPU job queued; for a CPU job, one with a free slot
+and nobody waiting. Otherwise it takes the machine with the fewest jobs queued. Ties go to this
+machine. It prints its choice and the reason in one line, for example
+`--on any: spark, where it can start now (40.0 GiB GPU memory free)`.
+
+## CPU jobs in the cluster
+
+`pasar cpu run` stays a foreground command on the machine where it is typed. `pasar submit
+--cpu` queues a background job instead: pasard starts `pasar cpu run --name N --time T -- cmd`
+in a session of its own, so the job outlives a pasard restart, and it takes that machine's CPU
+slots like any other `pasar cpu run`. It shares one first-in, first-out queue with that
+machine's `pasar cpu run` jobs and any other program that takes CPU slots through Pasar, and it
+shows on the dashboard like them.
+
+    pasar submit --cpu --time 20m --name report -- python build_report.py
+    pasar submit --cpu --on mini --time 2h -- python sweep.py
+
+Without `--on`, the job runs in place in the current directory on this machine. With
+`--on <machine>`, its code is bundled and unpacked as for a GPU job, and the job is printed as
+`mini·c3`. Its output goes to `pasar-cpu.log` in its directory, so `pasar pull mini·c3` brings
+the log back with the files.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/cpu/jobs` | queue a background CPU job here, run in place: `{"argv", "cwd", "time", "name"}` |
+| `POST /api/remote/jobs` | a job with its code from another machine, GPU or CPU (`"cpu": true`) |
+| `POST /api/cpu/jobs/{id}/cancel` | SIGTERM the process holding a running job's slot or a queued job's place |
+| `GET /api/cpu/jobs/{id}/logs?offset=` | `{"text", "offset"}` of a job pasard started; 404 for others |
+| `GET /api/jobs/{id}/workdir`, `GET /api/cpu/jobs/{id}/workdir` | a finished remote job's directory, as a tar |
+| `DELETE` on the same two paths | delete that directory |
+
+Cancel signals only a process that holds a slot or waits in the queue under that job's name at
+that moment, and answers 409 otherwise. For a job pasard started, it signals the job's whole
+process group. Each job in `/api/cpu` carries `origin`, the machine it was sent from (null when
+it was started here), and `logs`, true when its output can be read. A `pasar cpu run` typed in a
+terminal writes to that terminal, so pasard has no log of it.
 
 ## Modal accounts
 
