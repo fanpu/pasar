@@ -58,11 +58,13 @@ uses the local filesystem and works without `pasard`, systemd, a GPU, or a cloud
 From the clone, install the CLI with `uv tool install .`.
 
     pasar cpu setup
-    pasar cpu run --name report -- python build_report.py --format html
+    pasar cpu run --name report --time 20m -- python build_report.py --format html
     pasar cpu status
 
-Open **CPU queue** in the web UI for live slot occupancy and the waiting order. On a CPU-only
-machine, build the web assets and start the [read-only dashboard](docs/cpu.md#web-dashboard).
+CPU jobs appear on the main dashboard beside GPU jobs: in the tiles, as a CPU lane in the
+schedule, and in the job table. `--time` is an optional runtime estimate, used to show when
+queued jobs should start. On a CPU-only machine, build the web assets and start the
+[read-only dashboard](docs/cpu.md#web-dashboard).
 
 Use `--directory DIR` on all three subcommands for a separate pool. See
 [docs/cpu.md](docs/cpu.md) for capacity setup, queue behavior, and the Python admission API.

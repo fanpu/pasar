@@ -78,7 +78,10 @@ can. So the true ceiling lives at the provider (item 1), and pasar makes spendin
    An approval covers `--time × timeout_factor` (default 1.5) of run time, capped at `max_runtime`,
    shown as the "at most" cost. At that limit the job checkpoints and pauses (see
    [Run-time limits](#run-time-limits)), even with pasard down.
-7. **Concurrency cap.** At most `max_running` cloud jobs per target.
+7. **Concurrency cap.** At most `max_running` cloud jobs per target. Modal jobs also share one cap
+   of 10 running jobs per Modal account, across every target, project and launcher on the host.
+   Profiles with the same token are one account. A job over the account cap waits in a FIFO
+   queue, and the dashboard's Modal accounts card shows who holds and who waits.
 8. **Documentation.** The README, `pasar guide` and `/llms.txt` say plainly: cloud jobs cost money,
    and agents must only use `--on` when the user explicitly asked for cloud compute for that work.
    `pasar submit` prints the estimated cost.
