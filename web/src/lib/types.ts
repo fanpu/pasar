@@ -176,6 +176,7 @@ export interface CpuJobRow {
   name: string | null;
   run: string | null;
   project: string | null;
+  question: string | null;
   state: "running" | "queued" | "ended";
   slot: number | null;
   position: number | null;

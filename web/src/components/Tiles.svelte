@@ -52,7 +52,10 @@
   const cpuSegments = $derived(cpuRunning.map((j) => ({ label: `#${jobLabel(j.id)} ${j.name}`, color: jobColor(j), percent: pct(1, slots) })));
   // Slots, requested threads and observed use are three different numbers: a slot is the only
   // thing the queue enforces; threads are what jobs were told to use; use is measured.
-  const threads = $derived(cpuRunning.reduce((n, j) => n + (j.cpu?.threads ?? 0), 0));
+  // Labels from clients that don't record threads count as unknown, not as zero.
+  const threads = $derived(cpuRunning.some((j) => j.cpu?.threads)
+    ? `${cpuRunning.reduce((n, j) => n + (j.cpu?.threads ?? 0), 0)} threads requested`
+    : "threads not recorded");
   const observed = $derived.by(() => {
     const known = cpuRunning.filter((j) => j.cpu?.cpu_pct !== null);
     return known.length ? known.reduce((n, j) => n + j.cpu!.cpu_pct!, 0) / 100 : null;
@@ -91,7 +94,7 @@
   <StatTile label="CPU slots" aside={`${Math.max(0, slots - cpuRunning.length)} free${cpuQueued ? ` · ${cpuQueued} queued` : ""}`}
     value={cpuRunning.length} unit={`/ ${slots} jobs running`}>
     <PoolBar segments={cpuSegments} />
-    <div class="small faint">{threads} threads requested · {observed === null ? "use not measured" : `${observed.toFixed(1)} cores in use`}{basis ? ` · ${basis}` : ""}</div>
+    <div class="small faint">{threads} · {observed === null ? "use not measured" : `${observed.toFixed(1)} cores in use`}{basis ? ` · ${basis}` : ""}</div>
   </StatTile>
   <StatTile label="CPU use" aside="whole host" faintAside value={hostCpu === null ? "–" : Math.round(hostCpu)} unit={hostCpu === null ? undefined : "% busy"}>
     {#if cpuHistory.length > 1}<Sparkline points={cpuHistory} color="#3b8fd9" />{/if}

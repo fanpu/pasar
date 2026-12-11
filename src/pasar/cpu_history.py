@@ -30,7 +30,7 @@ def default_path() -> Path:
 def _cpu_identity(row: dict) -> dict:
     # Admission clients own their lock metadata. Project only the user-facing identifiers.
     labels = {
-        key: row[key] if isinstance(row.get(key), str) else None for key in ("name", "run", "project")
+        key: row[key] if isinstance(row.get(key), str) else None for key in ("name", "run", "project", "question")
     }
     # Older clients label tickets with a checkout root and a run ID, without a project title.
     root = row.get("root")
@@ -236,7 +236,7 @@ class CpuRecorder:
         with self._lock:
             return [{
                 "id": r["id"], "name": r.get("name"), "run": r.get("run"),
-                "project": r.get("project"), "state": r["state"],
+                "project": r.get("project"), "question": r.get("question"), "state": r["state"],
                 "slot": r["slot"] if r["state"] != "queued" else None,
                 "position": r["position"] if r["state"] == "queued" else None,
                 "limit": r.get("limit"), "threads": r.get("threads"),

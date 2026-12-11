@@ -184,11 +184,11 @@ def test_cpu_api_projects_live_locks_and_ticket_order(daemon, tmp_path, monkeypa
     private = {"command": "secret command", "root": "/private/checkout/example", "token": "secret"}
     job = {"slot": None, "position": None, "limit": None, "threads": None, "queued_at": None,
            "started_at": None, "ended_at": None, "est_runtime": None, "est_kind": None,
-           "cpu_pct": None}
+           "cpu_pct": None, "question": None}
     with ExitStack() as stack:
         holder = cpu.try_acquire(
             directory, 1, {**private, "name": "train", "run": "run-1", "project": "demo-project",
-                           "threads": 4, "est_runtime": 600, "timeout_s": 900},
+                           "question": "Does warmup matter?", "threads": 4, "est_runtime": 600, "timeout_s": 900},
             waiter_path=None, first_eligible=lambda held: None,
         )
         stack.callback(holder.release)
@@ -201,7 +201,7 @@ def test_cpu_api_projects_live_locks_and_ticket_order(daemon, tmp_path, monkeypa
         assert body["capacity"] == {"max_jobs": 1, "threads_per_job": 4}
         assert body["jobs"] == [
             {**job, "id": 1, "name": "train", "run": "run-1", "project": "demo-project",
-             "state": "running", "slot": 0, "threads": 4,
+             "question": "Does warmup matter?", "state": "running", "slot": 0, "threads": 4,
              "started_at": holder_row["acquired_at"], "est_runtime": 600, "est_kind": "estimate"},
             {**job, "id": 2, "name": None, "run": "run-2", "project": "example",
              "state": "queued", "position": 1, "limit": 1, "queued_at": ticket_row["queued_at"],
