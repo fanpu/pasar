@@ -6,17 +6,19 @@ import json
 import os
 import shlex
 import sys
+import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
 
 import httpx
 
-from pasar import cpu, cpu_setup
+from pasar import cpu, cpu_setup, remote
+from pasar.cloud.bundle import BundleError, snapshot_code
 from pasar.cloud.check import CloudCheckResult, check_targets
 from pasar.config import DEFAULT_ADDRESS, load_config
 from pasar.guide import TOPICS, load_guide
-from pasar.units import fmt_duration, fmt_gib, parse_duration
+from pasar.units import fmt_duration, fmt_gib, parse_duration, parse_size
 
 EX_USAGE, EX_UNAVAILABLE, EX_API = 64, 69, 70
 EX_CLOUD_CHECK = 1  # pasar cloud check: a target is unusable, or two share a workspace
@@ -397,9 +399,14 @@ def build_parser() -> Parser:
     s.add_argument("--cwd", default=None)
     s.add_argument("--no-env", action="store_true", help="don't pass your environment")
     s.add_argument("--on", dest="target", default="local",
-                   help="run on this cloud target instead of the local GPU (e.g. modal), or on "
-                        "one account of a group of them, picked at submit; lands awaiting "
-                        "approval instead of running right away")
+                   help="run on another machine of the cluster (its code is bundled and sent "
+                        "along), on `any` machine that can start it soonest, or on this cloud "
+                        "target instead of the local GPU (e.g. modal), or on one account of a "
+                        "group of them, picked at submit; a cloud job lands awaiting approval "
+                        "instead of running right away")
+    s.add_argument("--cpu", action="store_true",
+                   help="queue a background CPU job in the machine's CPU slots instead of a "
+                        "GPU job; its output is kept for `pasar` logs on the dashboard")
     s.add_argument("--gpu", help="cloud only: GPU type, e.g. H100 or H100:4")
     s.add_argument("--data", action="append", default=[],
                    help="cloud only: not wired up yet (rejected) — a cloud job's input data "
@@ -444,9 +451,12 @@ def build_parser() -> Parser:
     w.add_argument("--timeout", type=float, default=None, help="seconds")
     w.add_argument("--interval", type=float, default=2.0, help=argparse.SUPPRESS)
 
-    pl = add("pull", "fetch a finished cloud job's results to local disk, then delete the remote copy")
-    pl.add_argument("id", type=int)
-    pl.add_argument("--to", help="destination directory (default: the daemon's pull_dir/<id>/)")
+    pl = add("pull", "fetch a finished cloud job's results, or the work directory of a job sent "
+                     "to another machine (MACHINE·ID, or MACHINE·cID for a CPU job), to local "
+                     "disk, then delete the remote copy")
+    pl.add_argument("id")
+    pl.add_argument("--to", help="destination directory (default: the daemon's pull_dir/<id>/ "
+                                 "for a cloud job, ./pasar-pulls/<machine>-<id>/ for a machine)")
     pl.add_argument("--keep", action="store_true", help="leave the remote copy in place instead of deleting it once verified")
 
     add("status", "machine and memory pool status")
@@ -481,14 +491,36 @@ def run(args, client: httpx.Client) -> int:
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not command:
             raise SystemExit(EX_USAGE)
+        cwd = os.path.abspath(args.cwd or os.getcwd())
+        machine = None
+        if args.target != "local":
+            cluster = call(client, "GET", "/api/cluster")
+            if args.target == "any":
+                machine, why = choose_machine(cluster, args)
+                print(why, file=sys.stderr)
+            elif args.target in {m["name"] for m in cluster["machines"]}:
+                machine = args.target
+            elif args.cpu:
+                raise ApiError(f"no machine named {args.target!r} in this cluster")
+            if machine is not None and machine != cluster["self"]:
+                return submit_remote(client, args, machine, cluster["self"], command, cwd, out)
+        if args.cpu:
+            body = {"argv": command, "cwd": cwd, "time": args.time, "name": args.name}
+            result = call(client, "POST", "/api/cpu/jobs", json=body)
+            if out:
+                out(result)
+            else:
+                print_submitted(result)
+            return 0
         body = {
             "command": command[0] if len(command) == 1 else shlex.join(command),
-            "time": args.time, "cwd": os.path.abspath(args.cwd or os.getcwd()),
+            "time": args.time, "cwd": cwd,
             "mem": args.mem, "bid": args.bid, "preempt": args.preempt, "preemptible": not args.non_preemptible,
             "grace": args.grace, "retries": args.retries, "name": args.name, "note": args.note,
             "tags": args.tag, "submitter": args.by or getpass.getuser(),
             "env": None if args.no_env else dict(os.environ),
-            "target": args.target, "gpu": args.gpu, "env_keys": args.env_keys,
+            "target": "local" if machine else args.target, "gpu": args.gpu,
+            "env_keys": args.env_keys,
             "data": args.data, "max_cost": args.max_cost,
         }
         job = call(client, "POST", "/api/jobs", json=body)
@@ -531,6 +563,8 @@ def run(args, client: httpx.Client) -> int:
         job = call(client, "POST", f"/api/jobs/{args.id}/restart", json=body)
         out(job) if out else print(f"#{job['id']} requeued")
     elif args.cmd == "pull":
+        if not args.id.isdigit():
+            return pull_remote(client, args, out)
         body = {"to": os.path.abspath(args.to) if args.to else None, "keep": args.keep}
         # No read timeout: a multi-GiB checkpoint can take a long time to fetch, and the server
         # sends nothing back until the whole thing (download, verify, maybe delete) is done.
@@ -592,6 +626,119 @@ def run(args, client: httpx.Client) -> int:
     elif args.cmd == "cloud":
         body = call(client, "GET", "/api/cloud")
         out(body) if out else print_cloud(body)
+    return 0
+
+
+def print_submitted(result: dict) -> None:
+    job = result["job"]
+    prefix = "c" if result["kind"] == "cpu" else ""
+    print(f"submitted {result['machine']}·{prefix}{result['id']} {job['name']} ({job['state']})")
+
+
+def choose_machine(cluster: dict, args) -> tuple[str, str]:
+    """For `--on any`: a reachable machine that can start the job now, else the one with the
+    fewest jobs queued ahead of it, this machine on a tie. Returns it and a line saying why."""
+    mem = parse_size(args.mem) if args.mem else None
+    rows = []
+    for m in cluster["machines"]:
+        if not m["reachable"]:
+            continue
+        if args.cpu:
+            if not m.get("cpu"):
+                continue
+            jobs = m["cpu"]["jobs"]
+            slots = (m["cpu"].get("capacity") or {}).get("max_jobs") or 1
+            free = slots - sum(j["state"] == "running" for j in jobs)
+            queued = sum(j["state"] == "queued" for j in jobs)
+            can = free > 0 and queued == 0
+            room = f"{free} free CPU slot(s)"
+        else:
+            if not m.get("snapshot"):
+                continue
+            status = m["snapshot"]["status"]
+            queued = sum(j["state"] == "queued" and not j.get("cloud")
+                         for j in m["snapshot"]["jobs"])
+            can = status["free"] >= (mem if mem is not None else status["pool"]) and queued == 0
+            room = f"{fmt_gib(max(0, status['free']))} GPU memory free"
+        rows.append((not can, queued, not m["self"], m["name"], room))
+    if not rows:
+        kind = "CPU queue" if args.cpu else "GPU"
+        raise ApiError(f"--on any: no reachable machine has a {kind}")
+    cannot, queued, _, name, room = min(rows)
+    if not cannot:
+        return name, f"--on any: {name}, where it can start now ({room})"
+    others = ", ".join(f"{r[3]} {r[1]}" for r in sorted(rows) if r[3] != name)
+    return name, (f"--on any: {name}, where the fewest jobs are queued ahead ({queued}"
+                  + (f"; {others}" if others else "") + ")")
+
+
+def submit_remote(client: httpx.Client, args, machine: str, origin: str, command: list[str],
+                  cwd: str, out) -> int:
+    """Bundle the code around `cwd` and send the job from `origin`, this machine, to `machine`
+    through this machine's pasard."""
+    job = {"argv": command, "time": args.time, "cpu": args.cpu, "name": args.name,
+           "note": args.note, "tags": args.tag, "submitter": args.by or getpass.getuser(),
+           "mem": args.mem, "bid": args.bid, "preempt": args.preempt,
+           "preemptible": not args.non_preemptible, "grace": args.grace,
+           "retries": args.retries}
+    with tempfile.TemporaryDirectory(prefix="pasar-bundle-") as tmp:
+        tar = Path(tmp) / "code.tar"
+        try:
+            _, rel_cwd, _ = snapshot_code(cwd, tar, remote.BUNDLE_MAX)
+        except BundleError as e:
+            raise ApiError(str(e)) from None
+        line = json.dumps({**job, "rel_cwd": rel_cwd, "origin": origin}).encode()
+
+        def body():
+            yield line + b"\n"
+            with tar.open("rb") as stream:
+                while chunk := stream.read(1 << 20):
+                    yield chunk
+
+        result = call(client, "POST", f"/api/machines/{machine}/remote/jobs", content=body(),
+                      headers={"content-type": "application/octet-stream"},
+                      timeout=httpx.Timeout(30, read=None))
+    out(result) if out else print_submitted(result)
+    return 0
+
+
+def pull_remote(client: httpx.Client, args, out) -> int:
+    """`pasar pull MACHINE·ID`: fetch a finished job's work directory from the machine it ran
+    on, unpack it, and delete it there unless --keep."""
+    machine, sep, job = args.id.replace(":", "·").partition("·")
+    kind = "cpu/" if job.startswith("c") else ""
+    number = job[1:] if kind else job
+    if not sep or not machine or not number.isdigit():
+        raise ApiError(f"expected a job id like 12, spark·12 or spark·c3, got {args.id!r}")
+    dest = Path(args.to or Path("pasar-pulls") / f"{machine}-{job}").resolve()
+    if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+        raise ApiError(f"{dest} already exists and is not empty")
+    path = f"/api/machines/{machine}/{kind}jobs/{number}/workdir"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=".pasar-pull-", suffix=".tar") as tmp:
+        try:
+            with client.stream("GET", path, follow_redirects=True,
+                               timeout=httpx.Timeout(30, read=None)) as r:
+                if r.status_code >= 400:
+                    r.read()
+                    raise ApiError(_error_message(_response_detail(r)))
+                for chunk in r.iter_bytes():
+                    tmp.write(chunk)
+        except httpx.TransportError as e:
+            raise ConnectionError(f"cannot reach pasard at {client.base_url}: {e}") from e
+        tmp.flush()
+        try:
+            remote.extract(Path(tmp.name), dest, max_bytes=None)
+        except remote.BundleRejected as e:
+            raise ApiError(str(e)) from None
+    if not args.keep:
+        call(client, "DELETE", path, follow_redirects=True)
+    result = {"id": args.id, "dest": str(dest), "deleted": not args.keep}
+    if out:
+        out(result)
+    else:
+        where = "deleted the remote copy" if not args.keep else "kept the remote copy"
+        print(f"{args.id}: pulled to {dest} ({where})")
     return 0
 
 
