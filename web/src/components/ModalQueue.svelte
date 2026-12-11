@@ -8,17 +8,28 @@
   const accounts = $derived(poll.snapshot?.accounts ?? []);
   const now = $derived((poll.updated?.getTime() ?? Date.now()) / 1000);
 
-  function jobs(account: ModalAccount) {
-    return [
-      ...account.holders.map((job) => ({ ...job, state: "running" as const, place: "" })),
-      ...account.waiters.map((job, i) => ({ ...job, state: "queued" as const, place: `#${i + 1}` })),
-    ];
-  }
+  type Row = ModalAccount["holders"][number] & { state: "running" | "queued"; place: string };
 </script>
 
-{#if poll.failed && !poll.snapshot}
-  <div class="sec notice" role="alert"><b>Modal admission unavailable.</b> <span class="small dim">Retrying every 5 seconds.</span></div>
-{:else if poll.snapshot}
+{#snippet list(rows: Row[])}
+  <ul class="jobs">
+    {#each rows as job, i (i)}
+      <li>
+        <StatePill state={job.state} />
+        {#if job.place}<span class="small faint">{job.place}</span>{/if}
+        <span class="jname">{job.name}</span>
+        <span class="small dim ctx">{[job.project, job.source].filter(Boolean).join(" · ")}</span>
+        <span class="spacer"></span>
+        {#if job.since !== null}
+          <span class="small faint">{job.state === "running" ? "" : "waiting "}{dur(Math.max(0, now - job.since))}</span>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
+<!-- Only hosts with a Modal account configured show this card. -->
+{#if accounts.length}
   <section class="sec" aria-label="Modal accounts">
     <h3>
       Modal accounts <span class="dim">one shared running cap per account, across projects and launchers</span>
@@ -38,31 +49,21 @@
             <i class:on={i < account.holders.length}></i>
           {/each}
         </div>
-        {#if account.holders.length || account.waiters.length}
-          <ul class="jobs">
-            {#each jobs(account) as job, i (i)}
-              <li>
-                <StatePill state={job.state} />
-                {#if job.place}<span class="small faint">{job.place}</span>{/if}
-                <span class="jname">{job.name}</span>
-                <span class="small dim ctx">{[job.project, job.source].filter(Boolean).join(" · ")}</span>
-                <span class="spacer"></span>
-                {#if job.since !== null}
-                  <span class="small faint">{job.state === "running" ? "" : "waiting "}{dur(Math.max(0, now - job.since))}</span>
-                {/if}
-              </li>
-            {/each}
-          </ul>
+        {#if account.waiters.length}
+          {@render list(account.waiters.map((job, n) => ({ ...job, state: "queued" as const, place: `#${n + 1}` })))}
+        {/if}
+        {#if account.holders.length}
+          <details>
+            <summary class="small dim">{account.holders.length} running</summary>
+            {@render list(account.holders.map((job) => ({ ...job, state: "running" as const, place: "" })))}
+          </details>
         {/if}
       </div>
-    {:else}
-      <p class="small dim">No Modal account is configured on this host.</p>
     {/each}
   </section>
 {/if}
 
 <style>
-  .notice { display: flex; gap: 10px; align-items: center; }
   .warn { color: #8a5a12; }
   .acct { border-top: 1.5px solid #f7eff3; padding: 10px 2px 8px; }
   .acct:first-of-type { border-top: 0; }
@@ -72,6 +73,7 @@
   .cells i.on { background: var(--cloud-ic); }
   .jobs { list-style: none; margin: 6px 0 0; padding: 0; }
   .jobs li { display: flex; align-items: center; gap: 8px; padding: 5px 0; flex-wrap: wrap; }
+  summary { cursor: pointer; margin-top: 4px; font-weight: 800; }
   .jname { font-weight: 800; overflow-wrap: anywhere; }
   .ctx { overflow-wrap: anywhere; }
 </style>

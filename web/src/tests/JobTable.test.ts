@@ -145,7 +145,7 @@ describe("JobTable", () => {
       onopen: () => {},
     });
     const headers = Array.from(container.querySelectorAll("thead th")).map((th) => th.textContent);
-    expect(headers).toEqual(["job", "state", "bid", "memory", "time", "metric", "by"]);
+    expect(headers).toEqual(["job", "state", "bid", "resources", "time", "metric", "by"]);
     expect(screen.queryByText("11m")).toBeNull();
   });
 

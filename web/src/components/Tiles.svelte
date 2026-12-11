@@ -1,32 +1,37 @@
 <script lang="ts">
   import { gib } from "../lib/format";
   import { jobColor } from "../lib/colors";
+  import { jobLabel } from "../lib/cpujobs";
   import PoolBar from "./PoolBar.svelte";
   import StatTile from "./StatTile.svelte";
   import TileGrid from "./TileGrid.svelte";
   import Sparkline from "./Sparkline.svelte";
-  import type { GpuSeries, JobView, StatusView } from "../lib/types";
+  import type { CpuSnapshot, GpuSeries, JobView, StatusView } from "../lib/types";
 
   interface Props {
-    status: StatusView;
+    // null on a host with no GPU scheduler.
+    status: StatusView | null;
     jobs: JobView[];
     gpu: GpuSeries | null;
+    cpu?: CpuSnapshot | null;
+    // Host CPU busy %, sampled by the dashboard while it's open.
+    cpuHistory?: [number, number][];
   }
-  let { status, jobs, gpu }: Props = $props();
+  let { status, jobs, gpu, cpu = null, cpuHistory = [] }: Props = $props();
 
   // Stopping jobs are still holding their memory until they actually exit, so they belong in the
   // pool bar too — otherwise it under-counts what's reserved right as a preemption is in flight.
-  // Cloud jobs run elsewhere and hold none of this machine's pool.
-  const activeJobs = $derived(jobs.filter((j) => !j.cloud && (j.state === "running" || j.state === "stopping")));
+  // Cloud and CPU jobs hold none of the GPU pool.
+  const activeJobs = $derived(jobs.filter((j) => !j.cloud && !j.cpu && (j.state === "running" || j.state === "stopping")));
+  const cpuRunning = $derived(jobs.filter((j) => j.cpu && j.state === "running"));
+  const cpuQueued = $derived(jobs.filter((j) => j.cpu && j.state === "queued").length);
 
   function reserved(j: JobView): number {
     return Math.max(j.limit, j.usage ?? 0);
   }
 
-  // status.pool can be 0 (e.g. no GPU reachable yet); guard so the bar segments never compute a
-  // NaN/Infinity width.
-  function pct(value: number): number {
-    return status.pool > 0 ? (value / status.pool) * 100 : 0;
+  function pct(value: number, of: number): number {
+    return of > 0 ? (value / of) * 100 : 0;
   }
 
   function latest(series: [number, number][] | undefined): number | null {
@@ -37,24 +42,62 @@
   const power = $derived(latest(gpu?.power_w));
   const temp = $derived(latest(gpu?.temp_c));
   const util = $derived(latest(gpu?.util_pct));
-  const segments = $derived([
-    ...activeJobs.map((j) => ({ label: `#${j.id} ${gib(reserved(j))} GiB`, color: jobColor(j), percent: pct(reserved(j)) })),
-    ...(status.external > 0 ? [{ label: "other", color: "var(--ink-3)", percent: pct(status.external) }] : []),
+  const segments = $derived(status === null ? [] : [
+    ...activeJobs.map((j) => ({ label: `#${j.id} ${gib(reserved(j))} GiB`, color: jobColor(j), percent: pct(reserved(j), status.pool) })),
+    ...(status.external > 0 ? [{ label: "other", color: "var(--ink-3)", percent: pct(status.external, status.pool) }] : []),
   ]);
+
+  const slots = $derived(cpu?.capacity?.max_jobs ?? 0);
+  const host = $derived(cpu?.host ?? null);
+  const cpuSegments = $derived(cpuRunning.map((j) => ({ label: `#${jobLabel(j.id)} ${j.name}`, color: jobColor(j), percent: pct(1, slots) })));
+  // Slots, requested threads and observed use are three different numbers: a slot is the only
+  // thing the queue enforces; threads are what jobs were told to use; use is measured.
+  const threads = $derived(cpuRunning.reduce((n, j) => n + (j.cpu?.threads ?? 0), 0));
+  const observed = $derived.by(() => {
+    const known = cpuRunning.filter((j) => j.cpu?.cpu_pct !== null);
+    return known.length ? known.reduce((n, j) => n + j.cpu!.cpu_pct!, 0) / 100 : null;
+  });
+  const basis = $derived.by(() => {
+    if (!host || host.cpus === null || host.memory_bytes === null) return null;
+    const keep = host.reserved_cpus !== null && host.reserved_memory_bytes !== null
+      ? ` · keeps ${host.reserved_cpus} CPUs and ${gib(host.reserved_memory_bytes)} GiB for the OS and other work`
+      : "";
+    const per = host.memory_per_job_bytes !== null ? ` · ${gib(host.memory_per_job_bytes)} GiB per job` : "";
+    return `${host.cpus} CPUs · ${gib(host.memory_bytes)} GiB${keep}${per}`;
+  });
+  const hostCpu = $derived(host?.cpu_pct ?? null);
 </script>
 
-<TileGrid>
-  <StatTile label="memory pool" aside={gib(status.free) + " GiB free"}
-    value={gib(status.reserved)} unit={`/ ${gib(status.pool)} GiB reserved`}>
-    <PoolBar {segments} />
+{#if status !== null}
+  <TileGrid>
+    <StatTile label="GPU memory pool" aside={gib(status.free) + " GiB free"}
+      value={gib(status.reserved)} unit={`/ ${gib(status.pool)} GiB reserved`}>
+      <PoolBar {segments} />
+    </StatTile>
+    <StatTile label="power" aside="GPU" faintAside value={power === null ? "–" : Math.round(power)} unit={power === null ? undefined : "W"}>
+      {#if gpu && gpu.power_w.length > 0}<Sparkline points={gpu.power_w} color="#d9577f" />{/if}
+    </StatTile>
+    <StatTile label="temperature" aside="GPU" faintAside value={temp === null ? "–" : Math.round(temp)} unit={temp === null ? undefined : "°C"}>
+      {#if gpu && gpu.temp_c.length > 0}<Sparkline points={gpu.temp_c} color="#c9761f" />{/if}
+    </StatTile>
+    <StatTile label="utilisation" aside="GPU" faintAside value={util === null ? "–" : Math.round(util)} unit={util === null ? undefined : "%"}>
+      {#if gpu && gpu.util_pct.length > 0}<Sparkline points={gpu.util_pct} color="#3b8fd9" />{/if}
+    </StatTile>
+  </TileGrid>
+{/if}
+<!-- The CPU row appears once the CPU pool has been read (`/api/cpu`). -->
+{#if cpu !== null}
+<TileGrid metrics={status === null ? 2 : 1}>
+  <StatTile label="CPU slots" aside={`${Math.max(0, slots - cpuRunning.length)} free${cpuQueued ? ` · ${cpuQueued} queued` : ""}`}
+    value={cpuRunning.length} unit={`/ ${slots} jobs running`}>
+    <PoolBar segments={cpuSegments} />
+    <div class="small faint">{threads} threads requested · {observed === null ? "use not measured" : `${observed.toFixed(1)} cores in use`}{basis ? ` · ${basis}` : ""}</div>
   </StatTile>
-  <StatTile label="power" aside="GPU" faintAside value={power === null ? "–" : Math.round(power)} unit={power === null ? undefined : "W"}>
-    {#if gpu && gpu.power_w.length > 0}<Sparkline points={gpu.power_w} color="#d9577f" />{/if}
+  <StatTile label="CPU use" aside="whole host" faintAside value={hostCpu === null ? "–" : Math.round(hostCpu)} unit={hostCpu === null ? undefined : "% busy"}>
+    {#if cpuHistory.length > 1}<Sparkline points={cpuHistory} color="#3b8fd9" />{/if}
   </StatTile>
-  <StatTile label="temperature" aside="GPU" faintAside value={temp === null ? "–" : Math.round(temp)} unit={temp === null ? undefined : "°C"}>
-    {#if gpu && gpu.temp_c.length > 0}<Sparkline points={gpu.temp_c} color="#c9761f" />{/if}
-  </StatTile>
-  <StatTile label="utilisation" aside="GPU" faintAside value={util === null ? "–" : Math.round(util)} unit={util === null ? undefined : "%"}>
-    {#if gpu && gpu.util_pct.length > 0}<Sparkline points={gpu.util_pct} color="#3b8fd9" />{/if}
-  </StatTile>
+  {#if status === null}
+    <StatTile label="GPU" aside="none on this host" faintAside value="–" />
+  {/if}
 </TileGrid>
+{/if}

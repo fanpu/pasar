@@ -184,8 +184,25 @@
    * reading track what a person actually signed off on, not an estimate), else projected from
    * progress reports when the job sends them. */
   function expected(job: JobView): number {
+    if (job.cpu && job.est_runtime <= 0) return 0;
     if (job.cloud !== null && job.cloud.approved_seconds !== null) return job.cloud.approved_seconds;
     return job.eta_source === "progress" ? job.expected_runtime : job.est_runtime;
+  }
+
+  /** "/ ~2h" for a known estimate; CPU jobs bounded only by their time limit read "/ up to ~2h". */
+  function expectedText(job: JobView): string {
+    if (job.cpu && job.est_runtime <= 0) return "";
+    return `/ ${job.cpu?.est_kind === "timeout" ? "up to " : ""}~${dur(expected(job))}`;
+  }
+
+  function cores(pct: number | null): string {
+    return pct === null ? "–" : (pct / 100).toFixed(1);
+  }
+
+  function cpuUse(job: JobView): string {
+    const c = job.cpu!;
+    const threads = c.threads === null ? "" : ` · ${c.threads} thread${c.threads === 1 ? "" : "s"}`;
+    return isLive(job) ? `slot ${c.slot}${threads}` : `${c.position !== null ? `#${c.position} in line` : "queued"}${threads}`;
   }
 
   function expectedTitle(job: JobView): string | undefined {
@@ -193,10 +210,12 @@
   }
 
   function queuedStart(job: JobView): string {
+    if (job.cpu) return job.cpu.starts !== null ? `starts ~${hm(job.cpu.starts)}` : `#${job.cpu.position} in line`;
     return job.projected.length > 0 ? `starts ~${hm(job.projected[0][0])}` : "waiting";
   }
 
   function queuedSub(job: JobView): string {
+    if (job.cpu) return job.est_runtime > 0 ? `${job.cpu.est_kind === "timeout" ? "up to" : "est."} ${dur(job.est_runtime)}` : "no estimate";
     return `est. ${dur(job.est_runtime)}${job.run_time > 0 ? ` · ran ${dur(job.run_time)}` : ""}`;
   }
 
@@ -206,6 +225,10 @@
   }
 
   function cardMeta(job: JobView): string {
+    if (job.cpu) {
+      const time = isLive(job) ? `${dur(job.run_time)} ${expectedText(job)}`.trim() : queuedStart(job);
+      return `${time} · CPU ${cpuUse(job)}`;
+    }
     if (isLive(job)) {
       const mem = job.cloud !== null ? `${job.cloud.gpu} · ${job.cloud.target}` : `${gib(job.usage ?? 0)}/${gib(job.limit)} GiB`;
       return `${dur(job.run_time)} of ~${dur(expected(job))} · ${mem}`;
@@ -228,7 +251,9 @@
 </script>
 
 {#snippet cloudBadge(job: JobView)}
-  {#if job.cloud !== null}
+  {#if job.cpu}
+    <span class="cpubadge" title="runs in this host's CPU pool">CPU</span>
+  {:else if job.cloud !== null}
     <span class="cloudbadge" role="img" aria-label="runs in the cloud on {job.cloud.target}" title="runs in the cloud · {job.cloud.target}">
       <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" focusable="false">
         <path d="M7 18a4 4 0 0 1-.6-7.96 5 5 0 0 1 9.44-2A4.5 4.5 0 0 1 17.5 18H7Z" fill="currentColor" />
@@ -257,9 +282,18 @@
       </div>
     </td>
     <td><span class="statecell"><StatePill {job} />{@render cloudBadge(job)}</span></td>
-    <td><span class="bid" class:hi={job.bid > 1000}>★ {job.bid}</span></td>
+    <td>{#if job.cpu}<span class="small faint">–</span>{:else}<span class="bid" class:hi={job.bid > 1000}>★ {job.bid}</span>{/if}</td>
     <td>
-      {#if job.cloud !== null}
+      {#if job.cpu}
+        <div class="meter">
+          <div class="small">{cpuUse(job)}</div>
+          {#if isLive(job)}
+            {@const want = job.cpu.threads ?? 1}
+            <div class="small faint" title="observed CPU use, in cores">{cores(job.cpu.cpu_pct)} cores used</div>
+            <div class="bar"><i style="width: {Math.min(100, ((job.cpu.cpu_pct ?? 0) / 100 / want) * 100)}%; background: {jobColor(job)}"></i></div>
+          {/if}
+        </div>
+      {:else if job.cloud !== null}
         <div class="small">{job.cloud.gpu} · {job.cloud.target}</div>
       {:else if job.mode === "whole"}
         <div class="small">whole GPU</div>
@@ -279,7 +313,7 @@
     <td>
       {#if isLive(job)}
         <div class="meter">
-          <div class="small">{dur(job.run_time)} <span class="faint" title={expectedTitle(job)}>/ ~{dur(expected(job))}</span></div>
+          <div class="small">{dur(job.run_time)} <span class="faint" title={expectedTitle(job)}>{expectedText(job)}</span></div>
           <div class="bar"><i style="width: {timePct(job)}%; background: linear-gradient(90deg, #a9d8f5, #cdbcf5)"></i></div>
         </div>
       {:else if job.state === "queued" || job.state === "awaiting"}
@@ -318,7 +352,7 @@
         <div class="card-head">
           <b>{job.name}</b>
           <span class="spacer"></span>
-          <span class="bid" class:hi={job.bid > 1000}>★ {job.bid}</span>
+          {#if !job.cpu}<span class="bid" class:hi={job.bid > 1000}>★ {job.bid}</span>{/if}
         </div>
         {#if job.tags.length > 0}
           <div class="jtags card-tags">
@@ -387,7 +421,7 @@
           <th class:sorted={isSorted("id")}><button type="button" class="hcell" onclick={() => onSort("id")}>job{#if isSorted("id")}<span class="arr">{arrow()}</span>{/if}</button></th>
           <th class:sorted={isSorted("state")}><button type="button" class="hcell" onclick={() => onSort("state")}>state{#if isSorted("state")}<span class="arr">{arrow()}</span>{/if}</button></th>
           <th class:sorted={isSorted("bid")}><button type="button" class="hcell" onclick={() => onSort("bid")}>bid{#if isSorted("bid")}<span class="arr">{arrow()}</span>{/if}</button></th>
-          <th class:sorted={isSorted("memory")}><button type="button" class="hcell" onclick={() => onSort("memory")}>memory{#if isSorted("memory")}<span class="arr">{arrow()}</span>{/if}</button></th>
+          <th class:sorted={isSorted("memory")}><button type="button" class="hcell" onclick={() => onSort("memory")}>resources{#if isSorted("memory")}<span class="arr">{arrow()}</span>{/if}</button></th>
           <th class:sorted={isSorted("time")}><button type="button" class="hcell" onclick={() => onSort("time")}>time{#if isSorted("time")}<span class="arr">{arrow()}</span>{/if}</button></th>
           <th>metric</th>
           <th class:sorted={isSorted("by")}><button type="button" class="hcell" onclick={() => onSort("by")}>by{#if isSorted("by")}<span class="arr">{arrow()}</span>{/if}</button></th>
@@ -433,6 +467,7 @@
   tr.row.sel td { background: #fdf0f5; }
   .statecell { display: inline-flex; align-items: center; gap: 5px; }
   .cloudbadge { display: inline-flex; color: var(--cloud-ic); }
+  .cpubadge { font-size: 10px; font-weight: 900; color: var(--ink-2); border: 1.5px solid var(--line-2); border-radius: 5px; padding: 0 4px; line-height: 1.4; }
   .jsub.fail { color: var(--fail); }
   .jtags { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0; }
   .tagpill { padding: 1px 8px; border-radius: 99px; font-size: 10.5px; font-weight: 800; line-height: 1.5; border: 0; cursor: pointer; text-decoration: underline dotted; }

@@ -226,7 +226,7 @@ describe("App", () => {
     it("isn't there when no cloud target is configured", async () => {
       render(App);
       FakeEventSource.last!.emit({ status: status(), jobs: [], cloud: null });
-      await screen.findByText("memory pool");
+      await screen.findByText("GPU memory pool");
       expect(screen.queryByRole("region", { name: "Cloud" })).toBeNull();
     });
 

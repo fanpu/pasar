@@ -53,6 +53,21 @@ export interface JobView {
   projected: [number, number][];
   spans: Span[];
   cloud: CloudJob | null;
+  /** Set only on CPU jobs, which the dashboard builds from `/api/cpu` (see lib/cpujobs.ts). */
+  cpu?: CpuSlotJob | null;
+}
+
+/** What a CPU job holds or waits for: one slot of the host's CPU pool. */
+export interface CpuSlotJob {
+  slot: number | null;
+  position: number | null;
+  threads: number | null;
+  /** Observed use, 100 = one core; null when it can't be attributed to this job. */
+  cpu_pct: number | null;
+  /** "timeout" when the only known bound is the job's time limit, so the end is "up to". */
+  est_kind: "estimate" | "timeout" | null;
+  /** Projected start for a queued job, in FIFO order; null when an earlier job has no end. */
+  starts: number | null;
 }
 
 export interface AttemptView {
@@ -143,14 +158,6 @@ export interface RestartBody {
   retries?: number; preempt?: boolean;
 }
 
-export interface CpuJob {
-  name: string | null;
-  run: string | null;
-  project: string | null;
-  /** Compute threads the command was told to use (advisory library limits), when recorded. */
-  threads: number | null;
-}
-
 export interface CpuHost {
   cpus: number | null;
   memory_bytes: number | null;
@@ -161,12 +168,32 @@ export interface CpuHost {
   memory_per_job_bytes: number | null;
 }
 
+/** One entry of `/api/cpu`'s `jobs`: a lease (running), a ticket (queued), or a lease released
+ * in the last day (ended). Pasar sees CPU jobs only through their leases, so an ended job has no
+ * exit status. */
+export interface CpuJobRow {
+  id: number;
+  name: string | null;
+  run: string | null;
+  project: string | null;
+  state: "running" | "queued" | "ended";
+  slot: number | null;
+  position: number | null;
+  limit: number | null;
+  threads: number | null;
+  queued_at: number | null;
+  started_at: number | null;
+  ended_at: number | null;
+  est_runtime: number | null;
+  est_kind: "estimate" | "timeout" | null;
+  cpu_pct: number | null;
+}
+
 export interface CpuSnapshot {
   gpu_dashboard: boolean;
   capacity: { max_jobs: number; threads_per_job: number } | null;
   host: CpuHost | null;
-  holders: (CpuJob & { slot: number; started_at: number | null; cpu_pct: number | null })[];
-  waiters: (CpuJob & { position: number; limit: number; queued_at: number | null })[];
+  jobs: CpuJobRow[];
 }
 
 export interface ModalQueueJob {

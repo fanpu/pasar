@@ -21,11 +21,9 @@
   import JobPanel from "./components/JobPanel.svelte";
   import JobForm from "./components/JobForm.svelte";
   import Peek from "./components/Peek.svelte";
-  import CpuQueue from "./components/CpuQueue.svelte";
   import ModalQueue from "./components/ModalQueue.svelte";
-  import StatTile from "./components/StatTile.svelte";
-  import TileGrid from "./components/TileGrid.svelte";
   import { getCpu, getModalQueue } from "./lib/api";
+  import { cpuJobs, isCpuJob } from "./lib/cpujobs";
   import { QueuePoll } from "./lib/queuepoll.svelte";
   import type { CpuSnapshot, JobDetail, JobView, ModalQueueSnapshot, Snapshot } from "./lib/types";
 
@@ -36,6 +34,19 @@
   const gpuHost = $derived(cpu.snapshot?.gpu_dashboard ?? true);
   $effect(() => {
     if (!gpuHost) live.stop();
+  });
+  // CPU jobs are ordinary jobs on the dashboard: they go through the same tiles, schedule and
+  // table. Pasar learns of them from the CPU pool, so they're polled rather than streamed.
+  const now = $derived(live.snapshot?.status.now ?? (cpu.snapshot, Date.now() / 1000));
+  const cpuList = $derived(cpuJobs(cpu.snapshot, now));
+  // Released leases have no exit status, so they show on the schedule but not in the table.
+  const cpuActive = $derived(cpuList.filter((j) => j.state !== "completed"));
+  let cpuHistory = $state.raw<[number, number][]>([]);
+  $effect(() => {
+    const pct = cpu.snapshot?.host?.cpu_pct;
+    if (pct === null || pct === undefined) return;
+    const t = Date.now() / 1000;
+    untrack(() => { cpuHistory = [...cpuHistory.filter(([at]) => at > t - 600), [t, pct]]; });
   });
   const allJobs = new AllJobs();
   const sparks = new Sparks();
@@ -58,7 +69,10 @@
   // no reason to keep reading the cache — it stops being refreshed the instant `filterActive`
   // goes false (see `allJobs.update` above), so it would otherwise go stale (e.g. a job finishing
   // wouldn't update the "running" chip's count).
-  const source = $derived(filterActive ? (allJobs.jobs ?? live.snapshot?.jobs ?? []) : (live.snapshot?.jobs ?? []));
+  const source = $derived([
+    ...(filterActive ? (allJobs.jobs ?? live.snapshot?.jobs ?? []) : (live.snapshot?.jobs ?? [])),
+    ...cpuActive,
+  ]);
   const filterCounts = $derived(stateCounts(source, filter));
   // The "+ tag"/"+ submitter" dropdowns list every value ever seen, so they read from the live
   // snapshot *and* the cache (when it's been loaded) regardless of whether the filter is active
@@ -75,13 +89,13 @@
   // The user's own custom peek image, if they've dropped one in — never a built-in.
   const peekImage = $derived((mascot.manifest.peek as string[] | undefined)?.[0] ?? null);
   const tableJobs = $derived(
-    filterActive ? sortJobs(source.filter((j) => matches(j, filter)), effectiveSort(filter)) : (live.snapshot?.jobs ?? []),
+    filterActive ? sortJobs(source.filter((j) => matches(j, filter)), effectiveSort(filter)) : source,
   );
   // Row sparklines follow whatever's actually on screen, so filtering to a sweep fetches that
   // sweep's curves. `untrack` for the same reason as `allJobs.update` above: the call writes the
   // store's own state, and the effect must only re-run when the visible rows change.
   $effect(() => {
-    const ids = tableJobs.map((j) => j.id);
+    const ids = tableJobs.filter((j) => !isCpuJob(j)).map((j) => j.id);
     untrack(() => sparks.update(ids));
   });
 
@@ -164,11 +178,11 @@
   }
 
   const cpuMood = $derived.by(() => {
-    const first = cpu.snapshot?.waiters[0];
-    const holders = cpu.snapshot?.holders.length ?? 0;
-    const state: MascotState = cpu.failed ? "hmm" : first ? "waiting" : holders ? "busy" : "idle";
-    const say = cpu.snapshot ? `${holders} CPU job${holders === 1 ? "" : "s"} running` : "Connecting…";
-    const sub = first ? `next up: ${first.name || first.run || "unlabelled job"}` : "no GPU on this host";
+    const first = cpuActive.find((j) => j.state === "queued" && j.cpu?.position === 1);
+    const running = cpuActive.filter((j) => j.state === "running").length;
+    const state: MascotState = cpu.failed ? "hmm" : first ? "waiting" : running ? "busy" : "idle";
+    const say = cpu.snapshot ? `${running} job${running === 1 ? "" : "s"} running` : "Connecting…";
+    const sub = first ? `next up: ${first.name}` : "no GPU on this host";
     return { state, say, sub, banner: null };
   });
 
@@ -196,11 +210,16 @@
   });
 
   $effect(() => {
-    const jobs = live.snapshot?.jobs ?? [];
-    const r = jobs.filter((j) => j.state === "running").length + (cpu.snapshot?.holders.length ?? 0);
-    const q = jobs.filter((j) => j.state === "queued").length + (cpu.snapshot?.waiters.length ?? 0);
+    const jobs = [...(live.snapshot?.jobs ?? []), ...cpuActive];
+    const r = jobs.filter((j) => j.state === "running").length;
+    const q = jobs.filter((j) => j.state === "queued").length;
     document.title = `pasar · ${r} running, ${q} queued`;
   });
+
+  // CPU jobs have no detail page: pasard holds only their lease, not their logs or history.
+  function openJob(id: number): void {
+    if (id > 0) router.go(`/jobs/${id}`);
+  }
 
   function openSubmit(): void {
     showSubmit = true;
@@ -226,43 +245,36 @@
   <Header mood={currentMood} image={headerImage} {bounceKey} onsubmit={gpuHost ? openSubmit : undefined} />
   <Banner banner={currentMood.banner} connected={live.connected || !gpuHost} hasConnectedOnce={live.snapshot !== null} />
 
-  {#if live.snapshot}
-    <Tiles status={live.snapshot.status} jobs={live.snapshot.jobs} gpu={live.gpu} />
-  {:else if !gpuHost}
-    <TileGrid>
-      <StatTile label="GPU memory pool" aside="unavailable" value="–" unit="no GPU on this host">
-        <div class="small faint">This pasard serves CPU and Modal queues only. GPU jobs need an NVIDIA host.</div>
-      </StatTile>
-      <StatTile label="power" aside="GPU" faintAside value="–" />
-      <StatTile label="temperature" aside="GPU" faintAside value="–" />
-      <StatTile label="utilisation" aside="GPU" faintAside value="–" />
-    </TileGrid>
+  {#if live.snapshot || !gpuHost}
+    <Tiles status={live.snapshot?.status ?? null} jobs={[...(live.snapshot?.jobs ?? []), ...cpuList]} gpu={live.gpu}
+      cpu={cpu.snapshot} {cpuHistory} />
   {/if}
-  <CpuQueue poll={cpu} part="tiles" />
   {#if live.snapshot?.cloud}
     <CloudCard
       cloud={live.snapshot.cloud}
       jobs={live.snapshot.jobs}
       now={live.snapshot.status.now}
-      onopen={(id) => router.go(`/jobs/${id}`)}
+      onopen={openJob}
       onnotice={(message) => enqueueToast(message, "happy")}
     />
   {/if}
   <ModalQueue poll={modal} />
-  {#if live.snapshot}
+  {#if live.snapshot || !gpuHost}
     <Timeline
-      jobs={live.snapshot.jobs}
-      pool={live.snapshot.status.pool}
-      now={live.snapshot.status.now}
-      onopen={(id) => router.go(`/jobs/${id}`)}
+      jobs={[...(live.snapshot?.jobs ?? []), ...cpuList]}
+      pool={live.snapshot?.status.pool ?? 0}
+      {now}
+      cpuSlots={cpu.snapshot?.capacity?.max_jobs ?? 0}
+      gpuChart={live.snapshot !== null}
+      onopen={openJob}
       dim={filterActive ? (j) => !matches(j, filter) : undefined}
     />
     <JobTable
       jobs={tableJobs}
-      pool={live.snapshot.status.pool}
-      now={live.snapshot.status.now}
+      pool={live.snapshot?.status.pool ?? 0}
+      {now}
       selected={router.route.name === "job" ? router.route.id : null}
-      onopen={(id) => router.go(`/jobs/${id}`)}
+      onopen={openJob}
       {filter}
       total={source.length}
       counts={filterCounts}
@@ -272,7 +284,6 @@
       onfilter={setFilter}
     />
   {/if}
-  <CpuQueue poll={cpu} part="jobs" />
 
   {#if router.route.name === "job"}
     {@const jobId = router.route.id}

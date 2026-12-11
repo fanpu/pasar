@@ -3,7 +3,8 @@
   import { GIB, fmtGib } from "../lib/format";
   import { money } from "../lib/cloud";
   import { jobColor, mutedJobColor } from "../lib/colors";
-  import { cloudLanes, type Lane, type LaneBar } from "../lib/lanes";
+  import { cloudLanes, cpuLane, type Lane, type LaneBar } from "../lib/lanes";
+  import { jobLabel } from "../lib/cpujobs";
   import { mascot } from "../lib/mascot.svelte";
   import {
     clampWindow, keyStep, layout, liveWindow, LIVE_HISTORY, tickLabel, tickStep, timeTicks, when,
@@ -19,19 +20,25 @@
     // When given, blocks for a job it returns true for are faded (opacity 0.25) — used to dim
     // jobs that don't match the current filter without hiding them from the schedule entirely.
     dim?: (job: JobView) => boolean;
+    // Slots in this host's CPU pool: CPU jobs (those with `cpu` set) get a lane with a row each.
+    cpuSlots?: number;
+    // False on a host with no GPU: the memory chart is left out and only the lanes are drawn.
+    gpuChart?: boolean;
   }
-  let { jobs, pool, now, onopen, dim }: Props = $props();
+  let { jobs, pool, now, onopen, dim, cpuSlots = 0, gpuChart = true }: Props = $props();
 
   // Unique per component instance so clipPath ids never collide if several Timelines mount.
   const uid = Math.random().toString(36).slice(2);
-  // The same cloud glyph the job table badges cloud jobs with (24×24 box).
+  // The same cloud glyph the job table badges cloud jobs with (24×24 box), and a chip for CPU.
   const CLOUD_PATH = "M7 18a4 4 0 0 1-.6-7.96 5 5 0 0 1 9.44-2A4.5 4.5 0 0 1 17.5 18H7Z";
+  const CPU_PATH = "M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 4v6h6V9H9Zm-1-7h2v3H8V2Zm6 0h2v3h-2V2ZM8 19h2v3H8v-3Zm6 0h2v3h-2v-3ZM2 8h3v2H2V8Zm0 6h3v2H2v-2Zm17-6h3v2h-3V8Zm0 6h3v2h-3v-2Z";
 
   // jsdom has no layout, so a measured width of 0 falls back to a sensible default.
   let wrapperWidth = $state(0);
   const width = $derived(wrapperWidth || 800);
   const narrow = $derived(width < 760);
-  const height = $derived(narrow ? 240 : 220);
+  // Without a GPU there's no memory chart: just the time axis above the lanes.
+  const height = $derived(!gpuChart ? 26 : narrow ? 240 : 220);
 
   const L = 44, R = 10, T = 10, B = 24;
 
@@ -103,11 +110,12 @@
   });
   // The chart is this machine's memory over time: cloud jobs hold none of it, so they aren't drawn.
   const shown = $derived.by(() => {
-    const local = jobs.filter((j) => !j.cloud);
+    const local = jobs.filter((j) => !j.cloud && !j.cpu);
     if (history.length === 0) return local;
     const live = new Set(jobs.map((j) => j.id));
     return [...local, ...history.filter((j) => !j.cloud && !live.has(j.id))];
   });
+  const cpuShown = $derived(jobs.filter((j) => j.cpu));
   // They get a lane per account under it instead, on the same time axis.
   const cloudShown = $derived.by(() => {
     const live = jobs.filter((j) => j.cloud);
@@ -267,8 +275,11 @@
   }
 
   const jobsById = $derived(new Map(shown.map((j) => [j.id, j])));
-  const cloudById = $derived(new Map(cloudShown.map((j) => [j.id, j])));
-  const lanes = $derived(cloudLanes(cloudShown, now, t0, t1));
+  const cloudById = $derived(new Map([...cloudShown, ...cpuShown].map((j) => [j.id, j])));
+  const lanes = $derived.by(() => {
+    const cpu = cpuLane(cpuShown, cpuSlots, now, t0, t1, "CPU");
+    return [...(cpu ? [cpu] : []), ...cloudLanes(cloudShown, now, t0, t1)];
+  });
 
   // Each lane: a header line naming the account, then one row per attempt running at once.
   const LANE_HEAD = 18, ROW_H = 20, ROW_GAP = 3, LANE_PAD = 6, LANES_GAP = 4;
@@ -284,8 +295,8 @@
     });
   });
   const svgHeight = $derived(laneBoxes.length ? laneBoxes[laneBoxes.length - 1].bottom + 2 : height);
-  const laidOut = $derived(layout(shown, pool, now, t0, t1));
-  const isEmpty = $derived(laidOut.length === 0);
+  const laidOut = $derived(gpuChart ? layout(shown, pool, now, t0, t1) : []);
+  const isEmpty = $derived(laidOut.length === 0 && (gpuChart || lanes.length === 0));
   const ticks = $derived(timeTicks(t0, t1, width));
   const step = $derived(tickStep(t0, t1, width));
 
@@ -294,9 +305,9 @@
   }
 
   function ariaLabel(job: JobView, kind: BlockKind, start: number, end: number): string {
-    if (kind === "run") return `#${job.id} ${job.name}, running until ~${when(end, now)}`;
-    if (kind === "past") return `#${job.id} ${job.name}, ran ${when(start, now)}–${when(end, now)}`;
-    return `#${job.id} ${job.name}, projected ${when(start, now)}–${when(end, now)}`;
+    if (kind === "run") return `#${jobLabel(job.id)} ${job.name}, running until ~${when(end, now)}`;
+    if (kind === "past") return `#${jobLabel(job.id)} ${job.name}, ran ${when(start, now)}–${when(end, now)}`;
+    return `#${jobLabel(job.id)} ${job.name}, projected ${when(start, now)}–${when(end, now)}`;
   }
 
   interface Tip { x: number; y: number; job: JobView; kind: BlockKind; start: number; end: number }
@@ -318,6 +329,13 @@
   }
 
   function attemptLabel(job: JobView, bar: LaneBar): string {
+    if (bar.kind === "plan") return `projected ${when(bar.start, now)}–${when(bar.end, now)}`;
+    if (job.cpu) {
+      const upTo = job.cpu.est_kind === "timeout" ? "up to" : "until";
+      return bar.kind === "run"
+        ? `running since ${when(bar.start, now)}${bar.until !== null ? `, ${upTo} ~${when(bar.until, now)}` : ""}`
+        : `ran ${when(bar.start, now)}–${when(bar.end, now)}`;
+    }
     const of = job.spans.length > 1 ? `attempt ${bar.attempt} of ${job.spans.length}` : "";
     const span = bar.kind === "run"
       ? `running since ${when(bar.start, now)}${bar.until !== null ? `, approved until ~${when(bar.until, now)}` : ""}`
@@ -325,9 +343,10 @@
     return [span, of].filter(Boolean).join(" · ");
   }
   function cloudAria(job: JobView, lane: Lane, bar: LaneBar): string {
-    return `#${job.id} ${job.name} on ${lane.target}, ${attemptLabel(job, bar)}`;
+    return `#${jobLabel(job.id)} ${job.name} on ${lane.target}, ${attemptLabel(job, bar)}`;
   }
   function cloudState(job: JobView, bar: LaneBar): string {
+    if (job.cpu) return bar.kind === "past" ? "lease released" : bar.kind === "plan" ? `queued · #${job.cpu.position} in line` : "running";
     if (bar.kind === "past") return `${bar.endKind ?? "ended"} · job ${job.state}`;
     const phase = job.cloud?.phase;
     return phase && phase !== job.state ? `${job.state} · ${phase}` : job.state;
@@ -355,7 +374,7 @@
 <div class="sec">
   <h3>
     Schedule
-    <span class="dim">{following ? "memory over time" : `${when(t0, now)} – ${when(t1, now)}`}{loading ? " · loading…" : ""}</span>
+    <span class="dim">{following ? (gpuChart ? "memory over time" : "slots over time") : `${when(t0, now)} – ${when(t1, now)}`}{loading ? " · loading…" : ""}</span>
     <span class="tlnav" role="toolbar" aria-label="Schedule range">
       {#each PRESETS as p (p.label)}
         <button class="chip" class:on={following && span === p.span} aria-pressed={following && span === p.span} onclick={() => showPreset(p.span)}>{p.label}</button>
@@ -367,7 +386,7 @@
   </h3>
   <div class="tlwrap" bind:clientWidth={wrapperWidth}>
     {#if isEmpty}
-      <div class="tlempty" style="height: {height}px">
+      <div class="tlempty" style="height: {Math.max(height, 140)}px">
         <img src={mascot.pick("hmm")} alt="" width="64" height="64" />
         <p>{following && t1 > now ? "Nothing scheduled." : loading ? "Looking back…" : "Nothing ran in this window."}</p>
       </div>
@@ -375,7 +394,7 @@
     <svg
       class="tl"
       class:dragging
-      style="height: {svgHeight}px"
+      style="height: {isEmpty ? Math.max(svgHeight, 140) : svgHeight}px"
       bind:this={svgEl}
       role="presentation"
       {onpointerdown}
@@ -384,12 +403,12 @@
       onpointercancel={onpointerup}
       onpointerleave={() => (hoverX = null)}
     >
-      {#each [0, pool / 2, pool] as g (g)}
+      {#each gpuChart ? [0, pool / 2, pool] : [] as g (g)}
         <line x1={L} x2={width - R} y1={y(g)} y2={y(g)} class="gridline" />
         <text x={L - 6} y={y(g) + 4} text-anchor="end" class="axislabel">{Math.round(g / GIB)}G</text>
       {/each}
       {#each ticks as t (t)}
-        <line x1={x(t)} x2={x(t)} y1={T} y2={height - B} class="hourline" />
+        {#if gpuChart}<line x1={x(t)} x2={x(t)} y1={T} y2={height - B} class="hourline" />{/if}
         <text x={x(t)} y={height - 7} text-anchor="middle" class="axislabel">{tickLabel(t, step)}</text>
       {/each}
       {#each laidOut as b, i (`${b.id}:${b.kind}:${b.start}`)}
@@ -401,7 +420,7 @@
           {@const h = y(b.lo) - y(b.hi) - 2}
           {@const c = jobColor(job)}
           {@const muted = mutedJobColor(job)}
-          {@const label = w > 60 ? `#${job.id} ${job.name}` : w > 34 ? `#${job.id}` : ""}
+          {@const label = w > 60 ? `#${jobLabel(job.id)} ${job.name}` : w > 34 ? `#${jobLabel(job.id)}` : ""}
           {@const clipId = `tl-clip-${uid}-${job.id}-${b.kind}-${i}`}
           <g
             role="button"
@@ -442,10 +461,15 @@
           </g>
         {/if}
       {/each}
-      {#each laneBoxes as { lane, top, bottom } (lane.target)}
+      {#each laneBoxes as { lane, top, bottom } (`${lane.kind}:${lane.target}`)}
         <g class="lane" data-lane={lane.target}>
-          <path d={CLOUD_PATH} transform="translate({L + 1} {top + 2}) scale(0.54)" class="laneic" />
-          <text x={L + 17} y={top + 12} class="lanename">{lane.target}</text>
+          <path d={lane.kind === "cpu" ? CPU_PATH : CLOUD_PATH} transform="translate({L + 1} {top + 2}) scale(0.54)" class="laneic" class:cpu={lane.kind === "cpu"} />
+          <text x={L + 17} y={top + 12} class="lanename">{lane.kind === "cpu" ? `${lane.target} · ${lane.rows} slot${lane.rows === 1 ? "" : "s"}` : lane.target}</text>
+          {#if lane.kind === "cpu"}
+            {#each Array.from({ length: lane.rows }, (_, i) => i) as i (i)}
+              <text x={L - 6} y={rowY(top, i) + 14} text-anchor="end" class="axislabel">s{i}</text>
+            {/each}
+          {/if}
           <rect x={L} y={top + LANE_HEAD - 2} width={plotWidth} height={bottom - top - LANE_HEAD + 4} rx="8" class="lanetrack" />
           {#each ticks as t (t)}
             <line x1={x(t)} x2={x(t)} y1={top + LANE_HEAD - 2} y2={bottom + 2} class="lanehour" />
@@ -459,7 +483,7 @@
               {@const full = Math.max(w, x(bar.until ?? bar.end) - x(bar.start) - 2)}
               {@const c = jobColor(job)}
               {@const muted = mutedJobColor(job)}
-              {@const label = full > 60 ? `#${job.id} ${job.name}` : full > 34 ? `#${job.id}` : ""}
+              {@const label = full > 60 ? `#${jobLabel(job.id)} ${job.name}` : full > 34 ? `#${jobLabel(job.id)}` : ""}
               {@const clipId = `tl-lclip-${uid}-${job.id}-${bar.attempt}`}
               <g
                 role="button"
@@ -472,7 +496,9 @@
                 onmousemove={(e) => showCloudTip(e, job, lane, bar)}
                 onmouseleave={hideTip}
               >
-                {#if bar.kind === "run"}
+                {#if bar.kind === "plan"}
+                  <rect x={X} y={Y} width={w} height={ROW_H} rx={Math.min(7, w / 3)} fill="#ffffff" stroke={c} stroke-width="1.5" stroke-dasharray="5 3" />
+                {:else if bar.kind === "run"}
                   {#if bar.until !== null}
                     <rect x={X} y={Y} width={full} height={ROW_H} rx={Math.min(7, full / 3)} fill="#ffffff" stroke={c} stroke-width="1.5" stroke-dasharray="5 3" />
                   {/if}
@@ -493,9 +519,11 @@
         </g>
       {/each}
       {#if now >= t0 && now <= t1}
-        <line x1={x(now)} x2={x(now)} y1={T - 4} y2={height - B} class="nowline" />
-        <circle cx={x(now)} cy={T - 4} r="3.5" class="nowdot" />
-        {#each laneBoxes as { lane, top, bottom } (lane.target)}
+        {#if gpuChart}
+          <line x1={x(now)} x2={x(now)} y1={T - 4} y2={height - B} class="nowline" />
+          <circle cx={x(now)} cy={T - 4} r="3.5" class="nowdot" />
+        {/if}
+        {#each laneBoxes as { lane, top, bottom } (`${lane.kind}:${lane.target}`)}
           <line x1={x(now)} x2={x(now)} y1={top + LANE_HEAD - 2} y2={bottom + 2} class="nowline" />
         {/each}
       {/if}
@@ -506,7 +534,7 @@
     <span><svg width="22" height="12"><rect x="1" y="1" width="20" height="10" rx="4" fill="#fff" stroke="#8a63d2" stroke-width="1.5" stroke-dasharray="3 2" /></svg>projected</span>
     <span><svg width="22" height="12"><rect x="1" y="1" width="20" height="10" rx="4" fill="#8a63d217" stroke="#8a63d266" stroke-width="1.5" /></svg>finished</span>
     <span><svg width="10" height="14"><rect x="4" y="0" width="2" height="14" fill="#ff8fab" /></svg>now</span>
-    {#if laneBoxes.length}
+    {#if laneBoxes.some((b) => b.lane.kind === "cloud")}
       <span><svg width="22" height="12"><rect x="1" y="1" width="20" height="10" rx="4" fill="#fff" stroke="#5b9bd5" stroke-width="1.5" stroke-dasharray="3 2" /><rect x="1" y="1" width="9" height="10" rx="3" fill="#5b9bd52e" stroke="#5b9bd5" stroke-width="1.5" /></svg>cloud: run so far, then approved time</span>
     {/if}
     <span class="hint mouse">drag or A/D to move · W/S or ctrl + scroll to zoom</span>
@@ -514,10 +542,17 @@
   </div>
 </div>
 
-{#if ctip}
+{#if ctip?.job.cpu}
+  {@const c = ctip.job.cpu}
+  <div class="tip" style="left: {ctip.x}px; top: {ctip.y}px">
+    <b>#{jobLabel(ctip.job.id)} {ctip.job.name}</b><br />
+    <span class="dim">CPU slot {c.slot}{ctip.job.submitter ? ` · ${ctip.job.submitter}` : ""}{c.threads !== null ? ` · ${c.threads} thread${c.threads === 1 ? "" : "s"}` : ""}</span><br />
+    {cloudState(ctip.job, ctip.bar)} · <span class="dim">{attemptLabel(ctip.job, ctip.bar)}</span>
+  </div>
+{:else if ctip}
   {@const c = ctip.job.cloud!}
   <div class="tip" style="left: {ctip.x}px; top: {ctip.y}px">
-    <b>#{ctip.job.id} {ctip.job.name}</b><br />
+    <b>#{jobLabel(ctip.job.id)} {ctip.job.name}</b><br />
     <span class="dim">{c.gpu} on {ctip.lane.target}</span><br />
     {cloudState(ctip.job, ctip.bar)} · <span class="dim">{attemptLabel(ctip.job, ctip.bar)}</span><br />
     {cloudCost(ctip.job)}{c.job_cap !== null ? ` · cap ${money(c.job_cap)}` : ""}
@@ -526,7 +561,7 @@
 
 {#if tip}
   <div class="tip" style="left: {tip.x}px; top: {tip.y}px">
-    <b>#{tip.job.id} {tip.job.name}</b><br />
+    <b>#{jobLabel(tip.job.id)} {tip.job.name}</b><br />
     <span class="dim">{kindLabel(tip.kind)} · {when(tip.start, now)}–{when(tip.end, now)}{tip.kind === "run" && tip.job.eta_source === "progress" ? " (from progress)" : ""}</span><br />
     ★ {tip.job.bid} · {tip.job.mode === "whole" ? "whole GPU" : fmtGib(tip.job.limit)}
   </div>
@@ -548,6 +583,7 @@
   .blksub { font-size: 11px; font-weight: 700; fill: var(--ink-2); }
   .nowline { stroke: var(--accent); stroke-width: 2; }
   .laneic { fill: var(--cloud-ic); }
+  .laneic.cpu { fill: var(--ink-3); }
   .lanename { font-size: 11.5px; font-weight: 900; fill: var(--ink-2); }
   .lanetrack { fill: #fdf7fa; stroke: var(--line); stroke-width: 1; }
   .lanehour { stroke: #f4eaef; }

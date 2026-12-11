@@ -1,10 +1,11 @@
-// The cloud lanes under the schedule chart: one row per cloud account with an attempt in view,
-// each attempt a bar on the chart's own time axis. Cloud jobs hold none of this machine's memory,
-// so they stay off the memory chart (see Timeline.svelte) and are drawn here instead.
+// The lanes under the schedule chart, on its own time axis: one per cloud account with an attempt
+// in view, and one for the CPU pool with a row per slot. Neither holds GPU memory, so they stay
+// off the memory chart (see Timeline.svelte) and are drawn here instead.
 import type { EndKind, JobView } from "./types";
 
-/** `run`: an attempt still going, drawn solid up to now; `past`: one that has ended. */
-export type LaneBarKind = "run" | "past";
+/** `run`: an attempt still going, drawn solid up to now; `past`: one that has ended; `plan`: a
+ * queued job's projected run, drawn dashed. */
+export type LaneBarKind = "run" | "past" | "plan";
 
 export interface LaneBar {
   id: number;
@@ -25,6 +26,7 @@ export interface LaneBar {
 }
 
 export interface Lane {
+  kind: "cloud" | "cpu";
   target: string;
   rows: number;
   bars: LaneBar[];
@@ -58,8 +60,37 @@ export function cloudLanes(jobs: JobView[], now: number, t0: number, t1: number)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([target, bars]) => {
       const { placed, rows } = pack(bars);
-      return { target, rows, bars: placed };
+      return { kind: "cloud" as const, target, rows, bars: placed };
     });
+}
+
+/** The CPU pool's lane: one row per slot, each job on the row of the slot it holds, held or
+ * is projected to take. Running jobs reach dashed to their estimated end; queued jobs with a
+ * projection draw dashed from start to end. Empty when nothing is in view. */
+export function cpuLane(jobs: JobView[], slots: number, now: number, t0: number, t1: number, target: string): Lane | null {
+  const bars: LaneBar[] = [];
+  let rows = slots;
+  for (const job of jobs) {
+    const c = job.cpu;
+    if (!c || c.slot === null) continue;
+    const row = c.slot;
+    const base = { id: job.id, attempt: 1, row, endKind: null };
+    const span = job.spans[0];
+    if (span) {
+      const [start, end] = span;
+      const stop = end ?? Math.max(start, now);
+      const est = end === null && job.est_runtime > 0 ? start + job.est_runtime : null;
+      const until = est !== null && est > stop ? est : null;
+      if (Math.max(stop, until ?? stop) <= t0 || start >= t1) continue;
+      bars.push({ ...base, kind: end === null ? "run" : "past", start, end: stop, until });
+    } else if (job.projected.length > 0) {
+      const [start, end] = job.projected[0];
+      if (end <= t0 || start >= t1) continue;
+      bars.push({ ...base, kind: "plan", start, end, until: null });
+    } else continue;
+    rows = Math.max(rows, row + 1);
+  }
+  return bars.length ? { kind: "cpu", target, rows, bars } : null;
 }
 
 /** Puts each bar on the lowest row where it overlaps nothing already there (a running attempt

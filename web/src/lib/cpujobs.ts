@@ -1,0 +1,75 @@
+// CPU jobs as dashboard jobs. Pasar sees them only through the CPU pool's leases and tickets
+// (`/api/cpu`), so they carry no bid, memory request, logs or exit status; everything else reads
+// the same as a GPU job and goes through the same tiles, schedule and table.
+import type { CpuJobRow, CpuSnapshot, JobView } from "./types";
+
+/** CPU job ids live in their own sequence; they're negated so they never collide with a GPU
+ * job's id. `jobLabel` shows them as "c<n>". */
+export function cpuJobId(row: CpuJobRow): number {
+  return -row.id;
+}
+
+export function jobLabel(id: number): string {
+  return id < 0 ? `c${-id}` : String(id);
+}
+
+export function isCpuJob(job: Pick<JobView, "id">): boolean {
+  return job.id < 0;
+}
+
+/** Projected starts for queued jobs, first in first out: each takes the slot that frees up
+ * first. A running or queued job with no estimate holds its slot for an unknown time, so once
+ * every slot is in that state, later jobs get no projection. Per-ticket limits are ignored. */
+function project(snap: CpuSnapshot, now: number): Map<number, { slot: number; start: number; end: number | null }> {
+  const slots = snap.capacity?.max_jobs ?? 0;
+  const free = Array.from({ length: slots }, () => now);
+  for (const r of snap.jobs) {
+    if (r.state !== "running" || r.slot === null || r.slot >= slots) continue;
+    free[r.slot] = r.est_runtime === null ? Infinity : Math.max(now, (r.started_at ?? now) + r.est_runtime);
+  }
+  const out = new Map<number, { slot: number; start: number; end: number | null }>();
+  const queued = snap.jobs.filter((r) => r.state === "queued").sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+  for (const r of queued) {
+    let slot = 0;
+    for (let i = 1; i < free.length; i++) if (free[i] < free[slot]) slot = i;
+    if (free.length === 0 || free[slot] === Infinity) break;
+    const start = free[slot];
+    const end = r.est_runtime === null ? null : start + r.est_runtime;
+    out.set(r.id, { slot, start, end });
+    free[slot] = end ?? Infinity;
+  }
+  return out;
+}
+
+export function cpuJobs(snap: CpuSnapshot | null, now: number): JobView[] {
+  if (!snap) return [];
+  const plan = project(snap, now);
+  return snap.jobs.map((r): JobView => {
+    const p = plan.get(r.id);
+    const est = r.est_runtime ?? 0;
+    const start = r.started_at;
+    const end = r.state === "ended" ? (r.ended_at ?? now) : null;
+    const runTime = start === null ? 0 : (end ?? now) - start;
+    const queuedAt = r.queued_at ?? start ?? now;
+    return {
+      id: cpuJobId(r), name: r.name || r.run || "unlabelled job",
+      // Only the lease's release is seen, not how the command exited.
+      state: r.state === "ended" ? "completed" : r.state,
+      reason: null, summary: "", stop_requested: null, bid: 0, command: "", cwd: "",
+      note: r.run && r.run !== r.name ? r.run : "", tags: [], submitter: r.project ?? "",
+      git_commit: null, mode: "shared", mem_request: null, limit: 0, usage: null, over_limit: false,
+      peak: 0, est_runtime: est, run_time: runTime, remaining: Math.max(0, est - runTime),
+      expected_runtime: est, eta_source: "estimate", preemptible: false, preempt: false, grace: 0,
+      retries: 0, retries_used: 0, submit_time: queuedAt, queue_time: queuedAt, start_time: start,
+      end_time: end, attempts: start === null ? 0 : 1, preemptions: 0,
+      lost: { preemption: 0, failure: 0, known: true }, progress: null, last_checkpoint: null,
+      projected: p && p.end !== null ? [[p.start, p.end]] : [],
+      spans: start === null ? [] : [[start, end, null]],
+      cloud: null,
+      cpu: {
+        slot: r.slot ?? p?.slot ?? null, position: r.position, threads: r.threads, cpu_pct: r.cpu_pct,
+        est_kind: r.est_runtime === null ? null : r.est_kind, starts: p?.start ?? null,
+      },
+    };
+  });
+}
