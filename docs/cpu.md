@@ -14,9 +14,18 @@ pasar cpu status --json
 
 ## Web dashboard
 
-Open `/cpu` on the Pasar dashboard to see the configured job and thread limits, occupied slots,
-and the order of waiting jobs. The page observes the local queue used by `pasar cpu status`.
-Jobs continue independently when you close the page or restart the web service.
+The main Pasar dashboard shows the CPU queue next to the GPU jobs: the configured job and thread
+limits, running jobs and their slots, waiting jobs in admission order, and jobs that ended in the
+last 24 hours. `pasard` samples the default queue directory every two seconds. It gives each job an
+integer ID, measures the CPU time of the lease's process and its descendants (100% is one core),
+and keeps its record in `cpu-jobs.json` in the Pasar state directory, next to the queue directory.
+When several leases share one process, their CPU use is not shown. After `pasard` restarts, running
+and waiting jobs keep their IDs and start times, and jobs that ended while it was stopped are shown
+as ended at the restart. Jobs continue independently when you close the page or restart `pasard`.
+
+Pass `--time` to `pasar cpu run` to show an estimated runtime on the dashboard, in the same format
+as `pasar submit`, for example `--time 2h30m`. The estimate is informational and does not stop the
+command.
 
 For a standalone viewer on macOS or Linux, build the web assets before installing from source.
 From the repository root, run:
@@ -27,7 +36,7 @@ uv tool install --force --reinstall .
 pasard --cpu-only
 ```
 
-Open <http://127.0.0.1:8750/cpu>. To keep the viewer running on macOS, use the absolute path
+Open <http://127.0.0.1:8750/>. To keep the viewer running on macOS, use the absolute path
 from `command -v pasard` with the argument `--cpu-only` in a per-user launchd agent with
 `RunAtLoad` and `KeepAlive` enabled. Use the same user and state directory as the CPU jobs.
 
@@ -61,10 +70,18 @@ file, both CLI defaults are one. Invalid settings stop admission. Changes apply 
 and leave existing commands running.
 
 The launcher passes the thread cap to OpenMP, MKL, OpenBLAS, BLIS, Apple Accelerate and NumExpr
-through their environment variables, preserving smaller positive integer settings. This is advisory.
-A command or library can choose its own thread counts. The lease covers a command rather than
-individual CPU cores, and the queue does not set CPU affinity, reserve memory, or manage processes
-that were started outside the queue.
+through their environment variables, preserving smaller positive integer settings.
+
+## What is enforced
+
+- The number of leases is enforced by `flock` on the slot files. A command started through the
+  queue does not run until it holds a lease. A command started without the queue is not counted.
+- The thread cap is advisory. The launcher sets `OMP_NUM_THREADS`, `OMP_THREAD_LIMIT`,
+  `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `BLIS_NUM_THREADS`, `VECLIB_MAXIMUM_THREADS`,
+  `NUMEXPR_NUM_THREADS` and `NUMEXPR_MAX_THREADS`, which those libraries honour by convention. A
+  command can start more threads or processes.
+- No CPU affinity, cgroup, or memory limit is applied on macOS or Linux. A lease covers a command,
+  not particular CPU cores or an amount of memory.
 
 ## Admission and inspection
 
@@ -77,8 +94,7 @@ later admissions remove unlocked ticket files.
 Pass the executable and its arguments after `--`. Pasar replaces the launcher with the admitted
 command so it keeps the foreground terminal, output streams, and exit behavior. Keep the workload
 in the foreground. A process can release its slot early by closing inherited file descriptors, or
-keep it longer if a descendant inherits the descriptor. Pasar does not archive output or retain job
-history. Lock files can contain the last recorded label even after the lease ends, so use labels
+keep it longer if a descendant inherits the descriptor. Pasar does not archive output. Lock files can contain the last recorded label even after the lease ends, so use labels
 intended for queue inspection and keep the directory accessible only to trusted users.
 
 ## Python API
