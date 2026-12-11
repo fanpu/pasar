@@ -1,6 +1,7 @@
 <script lang="ts">
   import Modal from "./Modal.svelte";
-  import { ApiError, cancelJob, restartJob } from "../lib/api";
+  import { ApiError, cancelJob, restartJob, via } from "../lib/api";
+  import { peerOf } from "../lib/cluster";
   import { jobColor } from "../lib/colors";
   import { dur } from "../lib/format";
   import { tagSummary, type TagSummary as TagSummaryData } from "../lib/jobfilter";
@@ -47,14 +48,14 @@
    * rest of the batch — the first error message is reported alongside the count. A `running` guard
    * up front makes a second confirm click (e.g. a double-click landing before Svelte re-renders
    * the now-disabled button) a no-op instead of running the whole batch twice. */
-  async function runBulk(list: JobView[], call: (id: number) => Promise<unknown>, verb: string): Promise<void> {
+  async function runBulk(list: JobView[], call: (job: JobView) => Promise<unknown>, verb: string): Promise<void> {
     if (running) return;
     running = true;
     let ok = 0;
     let firstError: string | null = null;
     for (const job of list) {
       try {
-        await call(job.id);
+        await call(job);
         ok++;
       } catch (e) {
         firstError ??= e instanceof ApiError ? e.message : String(e);
@@ -67,10 +68,10 @@
   }
 
   function confirmCancel(): void {
-    void runBulk(targets, cancelJob, "cancelled");
+    void runBulk(targets, (j) => cancelJob(j.id, ...via(peerOf(j))), "cancelled");
   }
   function confirmRetry(): void {
-    void runBulk(targets, (id) => restartJob(id, {}), "retried");
+    void runBulk(targets, (j) => restartJob(j.id, {}, ...via(peerOf(j))), "retried");
   }
 </script>
 

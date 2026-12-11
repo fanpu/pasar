@@ -1,7 +1,12 @@
 // The lanes under the schedule chart, on its own time axis: one per cloud account with an attempt
 // in view, and one for the CPU pool with a row per slot. Neither holds GPU memory, so they stay
 // off the memory chart (see Timeline.svelte) and are drawn here instead.
+import { jobKey } from "./cluster";
 import type { EndKind, JobView } from "./types";
+
+function keyOf(job: JobView): { key?: string } {
+  return job.machine ? { key: jobKey(job) } : {};
+}
 
 /** `run`: an attempt still going, drawn solid up to now; `past`: one that has ended; `plan`: a
  * queued job's projected run, drawn dashed. */
@@ -9,6 +14,8 @@ export type LaneBarKind = "run" | "past" | "plan";
 
 export interface LaneBar {
   id: number;
+  /** `jobKey` of a job in a cluster, where ids repeat across machines; absent otherwise. */
+  key?: string;
   /** 1-based attempt number within the job, as the job panel counts them. */
   attempt: number;
   kind: LaneBarKind;
@@ -52,7 +59,7 @@ export function cloudLanes(jobs: JobView[], now: number, t0: number, t1: number)
         bars = [];
         byTarget.set(c.target, bars);
       }
-      bars.push({ id: job.id, attempt: i + 1, kind: live ? "run" : "past", start, end: stop,
+      bars.push({ id: job.id, ...keyOf(job), attempt: i + 1, kind: live ? "run" : "past", start, end: stop,
                        until, row: 0, endKind: endKind ?? null });
     });
   }
@@ -74,7 +81,7 @@ export function cpuLane(jobs: JobView[], slots: number, now: number, t0: number,
     const c = job.cpu;
     if (!c || c.slot === null) continue;
     const row = c.slot;
-    const base = { id: job.id, attempt: 1, row, endKind: null };
+    const base = { id: job.id, ...keyOf(job), attempt: 1, row, endKind: null };
     const span = job.spans[0];
     if (span) {
       const [start, end] = span;
@@ -100,14 +107,14 @@ export function cpuLane(jobs: JobView[], slots: number, now: number, t0: number,
 function pack(bars: LaneBar[]): { placed: LaneBar[]; rows: number } {
   const ordered = [...bars].sort((a, b) => a.start - b.start || a.id - b.id || a.attempt - b.attempt);
   const rowEnds: number[] = [];
-  const lastRow = new Map<number, number>();
+  const lastRow = new Map<number | string, number>();
   const placed = ordered.map((b) => {
-    const prev = lastRow.get(b.id);
+    const prev = lastRow.get(b.key ?? b.id);
     let row = prev !== undefined && rowEnds[prev] <= b.start
       ? prev
       : rowEnds.findIndex((e) => e <= b.start);
     if (row === -1) row = rowEnds.push(0) - 1;
-    lastRow.set(b.id, row);
+    lastRow.set(b.key ?? b.id, row);
     rowEnds[row] = Math.max(b.end, b.until ?? b.end);
     return { ...b, row };
   });

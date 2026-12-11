@@ -19,8 +19,12 @@
     onopen?: (id: number) => void;
     // A short line for the app's toast after an approve, extend or reject goes through.
     onnotice?: (message: string) => void;
+    // In a cluster: the machine this card is for, and whether it is a peer, whose jobs are
+    // approved and rejected through this machine's `/api/machines/<name>/`.
+    machine?: string | null;
+    peer?: boolean;
   }
-  let { cloud, jobs = [], now, onopen = () => {}, onnotice = () => {} }: Props = $props();
+  let { cloud, jobs = [], now, onopen = () => {}, onnotice = () => {}, machine = null, peer = false }: Props = $props();
 
   function targetOf(job: JobView): CloudTarget | null {
     return cloud.targets.find((t) => t.name === job.cloud?.target) ?? null;
@@ -131,7 +135,7 @@
     rejectBusy = true;
     rejectError = null;
     try {
-      await api.reject(id);
+      await api.reject(id, ...api.via(peer ? machine : null));
       rejecting = null;
       onnotice(`#${id} rejected`);
     } catch (e) {
@@ -145,7 +149,7 @@
 {#if cloud.targets.length > 0}
   <section class="sec cloud" aria-label="Cloud">
     <div class="chead">
-      <h3>Cloud</h3>
+      <h3>Cloud{#if machine}<span class="dim">{machine}</span>{/if}</h3>
       <div class="tlist">
         {#each cloud.targets as t (t.name)}
           <div class="trow">
@@ -184,7 +188,7 @@
           {@const why = whyBack(job)}
           <div class="crow" data-job={job.id}>
             <JobSprite {job} />
-            <JobChip id={job.id} tags={job.tags} />
+            <JobChip id={job.id} tags={job.tags} machine={machine ?? undefined} />
             <div class="who">
               <button type="button" class="jname link" onclick={() => onopen(job.id)}>{job.name}</button>
               <div class="jsub">
@@ -225,7 +229,7 @@
           {@const flag = flaggedToExtend(job)}
           <div class="crow" class:flag data-job={job.id}>
             <JobSprite {job} />
-            <JobChip id={job.id} tags={job.tags} />
+            <JobChip id={job.id} tags={job.tags} machine={machine ?? undefined} />
             <div class="who">
               <button type="button" class="jname link" onclick={() => onopen(job.id)}>{job.name}</button>
               <div class="jsub">{job.submitter} · {c.target}</div>
@@ -273,7 +277,7 @@
           {@const c = job.cloud!}
           <div class="crow" data-job={job.id}>
             <JobSprite {job} />
-            <JobChip id={job.id} tags={job.tags} />
+            <JobChip id={job.id} tags={job.tags} machine={machine ?? undefined} />
             <div class="who">
               <button type="button" class="jname link" onclick={() => onopen(job.id)}>{job.name}</button>
               <div class="jsub">{job.submitter} · {c.target}</div>
@@ -295,6 +299,7 @@
     gone={approvingGone}
     onclose={() => (approving = null)}
     ondone={onnotice}
+    machine={peer ? machine : null}
   />
 {/if}
 

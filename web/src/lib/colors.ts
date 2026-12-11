@@ -8,6 +8,7 @@ export const JOB_COLORS = [
 interface ColorKey {
   id: number;
   tags: string[];
+  machine?: string;
 }
 
 /** A small, stable string hash (FNV-1a) so the same tag always lands on the same palette slot —
@@ -54,7 +55,9 @@ export function assignTagColors(jobs: ColorKey[]): void {
 export function jobColor(job: ColorKey): string {
   const n = JOB_COLORS.length;
   if (job.tags.length > 0) return JOB_COLORS[tagSlots.get(job.tags[0]) ?? hash(job.tags[0]) % n];
-  return JOB_COLORS[((job.id % n) + n) % n];
+  // In a cluster, machines reuse ids: offset by the machine so spark·12 and mini·12 differ.
+  const id = job.machine ? job.id + (hash(job.machine) % n) : job.id;
+  return JOB_COLORS[((id % n) + n) % n];
 }
 
 /** A soft, muted take on a job's colour for "finished" states (past timeline blocks, ended job

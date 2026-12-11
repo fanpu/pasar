@@ -1,8 +1,9 @@
 import { getSparks } from "./api";
-import type { SparkMap } from "./types";
+import type { JobSpark } from "./types";
 
-export interface SparksOptions {
-  fetchSparks?: (ids: number[]) => Promise<SparkMap>;
+/** Keyed by job id, or in a cluster by `jobKey` (see lib/cluster.ts). */
+export interface SparksOptions<K extends number | string = number> {
+  fetchSparks?: (ids: K[]) => Promise<Record<K, JobSpark>>;
   minRefetchMs?: number;
   clock?: () => number;
 }
@@ -12,18 +13,18 @@ export interface SparksOptions {
  * 2s tick would be waste; fetching by visible id also covers the filtered table, whose rows come
  * from the all-jobs cache rather than the stream. `$state.raw` because the map is replaced
  * wholesale on every fetch, never mutated in place. */
-export class Sparks {
-  data = $state.raw<SparkMap>({});
+export class Sparks<K extends number | string = number> {
+  data = $state.raw<Record<K, JobSpark>>({} as Record<K, JobSpark>);
 
-  #fetchSparks: (ids: number[]) => Promise<SparkMap>;
+  #fetchSparks: (ids: K[]) => Promise<Record<K, JobSpark>>;
   #minRefetchMs: number;
   #clock: () => number;
   #lastIds: string | null = null;
   #lastFetch: number | null = null;
   #fetching = false;
 
-  constructor(opts?: SparksOptions) {
-    this.#fetchSparks = opts?.fetchSparks ?? getSparks;
+  constructor(opts?: SparksOptions<K>) {
+    this.#fetchSparks = opts?.fetchSparks ?? (getSparks as unknown as (ids: K[]) => Promise<Record<K, JobSpark>>);
     this.#minRefetchMs = opts?.minRefetchMs ?? 10000;
     this.#clock = opts?.clock ?? (() => Date.now());
   }
@@ -31,9 +32,9 @@ export class Sparks {
   /** Fetches when the visible rows have changed (a new job scrolled in, a filter was applied) or
    * `minRefetchMs` has passed, at most one fetch in flight. Ids are sorted so that the same rows
    * in a different order — a re-sort of the table — isn't mistaken for a new set. */
-  update(ids: number[]): void {
+  update(ids: K[]): void {
     if (ids.length === 0 || this.#fetching) return;
-    const sorted = [...ids].sort((a, b) => a - b);
+    const sorted = [...ids].sort((a, b) => (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b))));
     const key = sorted.join(",");
     const stale = this.#lastFetch === null || this.#clock() - this.#lastFetch >= this.#minRefetchMs;
     if (key === this.#lastIds && !stale) return;

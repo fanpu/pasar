@@ -1,10 +1,19 @@
-export type Route = { name: "home" } | { name: "job"; id: number };
+/** `machine` is set only for a cluster peer's job; this machine's jobs keep `/jobs/<id>`. */
+export type Route = { name: "home" } | { name: "job"; id: number; machine?: string };
 
 const JOB_PATH = /^\/jobs\/(\d+)\/?$/;
+const PEER_JOB_PATH = /^\/machines\/([^/]+)\/jobs\/(\d+)\/?$/;
 
 export function parse(pathname: string): Route {
   const m = JOB_PATH.exec(pathname);
-  return m ? { name: "job", id: Number(m[1]) } : { name: "home" };
+  if (m) return { name: "job", id: Number(m[1]) };
+  const p = PEER_JOB_PATH.exec(pathname);
+  return p ? { name: "job", id: Number(p[2]), machine: decodeURIComponent(p[1]) } : { name: "home" };
+}
+
+/** The page for a job: `/jobs/12`, or `/machines/spark/jobs/12` for a peer's. */
+export function jobPath(id: number, peer: string | null): string {
+  return peer ? `/machines/${encodeURIComponent(peer)}/jobs/${id}` : `/jobs/${id}`;
 }
 
 class Router {

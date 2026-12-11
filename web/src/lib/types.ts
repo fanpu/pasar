@@ -55,6 +55,12 @@ export interface JobView {
   cloud: CloudJob | null;
   /** Set only on CPU jobs, which the dashboard builds from `/api/cpu` (see lib/cpujobs.ts). */
   cpu?: CpuSlotJob | null;
+  /** Set only in a cluster (see lib/cluster.ts): the machine that owns the job, whether that is
+   * a peer (its writes go through `/api/machines/<name>/`), and whether the peer is unreachable
+   * so this is its last known state. */
+  machine?: string;
+  peer?: boolean;
+  stale?: boolean;
 }
 
 /** What a CPU job holds or waits for: one slot of the host's CPU pool. */
@@ -199,6 +205,8 @@ export interface CpuSnapshot {
 
 export interface ModalQueueJob {
   name: string;
+  /** Set only when more than one machine in a cluster reports Modal accounts. */
+  machine?: string;
   project: string | null;
   /** Which launcher took the slot: a Pasar cloud target or a Coresearch project. */
   source: string;
@@ -214,4 +222,22 @@ export interface ModalAccount {
 }
 export interface ModalQueueSnapshot {
   accounts: ModalAccount[];
+}
+
+/** One machine in `GET /api/cluster`. `snapshot` is what that machine's `/api/stream` carries,
+ * null on a CPU-only host or before it was first read. */
+export interface ClusterMachine {
+  name: string;
+  self: boolean;
+  url: string | null;
+  reachable: boolean;
+  last_seen: number | null;
+  error: string | null;
+  snapshot: Snapshot | null;
+  cpu: CpuSnapshot | null;
+  modal: ModalQueueSnapshot | null;
+}
+export interface ClusterSnapshot {
+  self: string;
+  machines: ClusterMachine[];
 }

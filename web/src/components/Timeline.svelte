@@ -5,6 +5,7 @@
   import { jobColor, mutedJobColor } from "../lib/colors";
   import { cloudLanes, cpuLane, type Lane, type LaneBar } from "../lib/lanes";
   import { jobLabel } from "../lib/cpujobs";
+  import { jobKey } from "../lib/cluster";
   import { mascot } from "../lib/mascot.svelte";
   import {
     clampWindow, keyStep, layout, liveWindow, LIVE_HISTORY, tickLabel, tickStep, timeTicks, when,
@@ -16,7 +17,8 @@
     jobs: JobView[];
     pool: number;
     now: number;
-    onopen: (id: number) => void;
+    // `machine` is passed only in a cluster.
+    onopen: (id: number, machine?: string) => void;
     // When given, blocks for a job it returns true for are faded (opacity 0.25) — used to dim
     // jobs that don't match the current filter without hiding them from the schedule entirely.
     dim?: (job: JobView) => boolean;
@@ -24,8 +26,19 @@
     cpuSlots?: number;
     // False on a host with no GPU: the memory chart is left out and only the lanes are drawn.
     gpuChart?: boolean;
+    // In a cluster, every machine (self first) in place of `pool`, `cpuSlots` and `gpuChart`:
+    // each GPU machine gets its own memory chart and each machine its own CPU lane. Jobs then
+    // carry their `machine`. `pool` is null on a machine without a GPU.
+    machines?: { name: string; self: boolean; pool: number | null; cpuSlots: number }[];
   }
-  let { jobs, pool, now, onopen, dim, cpuSlots = 0, gpuChart = true }: Props = $props();
+  let { jobs, pool, now, onopen, dim, cpuSlots = 0, gpuChart = true, machines }: Props = $props();
+
+  const hosts = $derived<{ name: string | null; self: boolean; pool: number | null; cpuSlots: number }[]>(
+    machines ?? [{ name: null, self: true, pool: gpuChart ? pool : null, cpuSlots }],
+  );
+  const gpuHosts = $derived(hosts.filter((h) => h.pool !== null));
+  // Several GPU charts each get a line naming their machine above them.
+  const chartHead = $derived(gpuHosts.length > 1 ? 18 : 0);
 
   // Unique per component instance so clipPath ids never collide if several Timelines mount.
   const uid = Math.random().toString(36).slice(2);
@@ -37,8 +50,10 @@
   let wrapperWidth = $state(0);
   const width = $derived(wrapperWidth || 800);
   const narrow = $derived(width < 760);
-  // Without a GPU there's no memory chart: just the time axis above the lanes.
-  const height = $derived(!gpuChart ? 26 : narrow ? 240 : 220);
+  // Without a GPU there's no memory chart: just the time axis above the lanes. With GPUs, this
+  // is the height of one machine's chart.
+  const height = $derived(gpuHosts.length === 0 ? 26 : narrow ? 240 : 220);
+  const chartsHeight = $derived(gpuHosts.length === 0 ? height : gpuHosts.length * (chartHead + height));
 
   const L = 44, R = 10, T = 10, B = 24;
 
@@ -108,20 +123,23 @@
     }, 200);
     return () => clearTimeout(timer);
   });
+  // History comes from this machine, so in a cluster it is this machine's.
+  const selfName = $derived(hosts.find((h) => h.self)?.name ?? null);
+  const past = $derived(selfName ? history.map((j) => ({ ...j, machine: selfName, peer: false })) : history);
   // The chart is this machine's memory over time: cloud jobs hold none of it, so they aren't drawn.
   const shown = $derived.by(() => {
     const local = jobs.filter((j) => !j.cloud && !j.cpu);
-    if (history.length === 0) return local;
-    const live = new Set(jobs.map((j) => j.id));
-    return [...local, ...history.filter((j) => !j.cloud && !live.has(j.id))];
+    if (past.length === 0) return local;
+    const live = new Set(jobs.map(jobKey));
+    return [...local, ...past.filter((j) => !j.cloud && !live.has(jobKey(j)))];
   });
   const cpuShown = $derived(jobs.filter((j) => j.cpu));
   // They get a lane per account under it instead, on the same time axis.
   const cloudShown = $derived.by(() => {
     const live = jobs.filter((j) => j.cloud);
-    if (history.length === 0) return live;
-    const ids = new Set(jobs.map((j) => j.id));
-    return [...live, ...history.filter((j) => j.cloud && !ids.has(j.id))];
+    if (past.length === 0) return live;
+    const keys = new Set(jobs.map(jobKey));
+    return [...live, ...past.filter((j) => j.cloud && !keys.has(jobKey(j)))];
   });
 
   // Drag to pan; ctrl/⌘ + wheel (or a trackpad pinch) to zoom; horizontal wheel to pan.
@@ -270,15 +288,27 @@
     const clamped = Math.max(t0, Math.min(t1, t));
     return L + ((clamped - t0) / (t1 - t0)) * (width - L - R);
   }
-  function y(g: number): number {
-    return T + (1 - g / pool) * (height - T - B);
+  interface Chart { name: string | null; pool: number; top: number; byId: Map<number, JobView>; blocks: ReturnType<typeof layout> }
+  // One memory chart per GPU machine, stacked; `top` is where its plot area starts.
+  const charts = $derived(gpuHosts.map((h, i): Chart => {
+    const mine = shown.filter((j) => (j.machine ?? null) === h.name);
+    return {
+      name: h.name, pool: h.pool!, top: i * (chartHead + height) + chartHead,
+      byId: new Map(mine.map((j) => [j.id, j])), blocks: layout(mine, h.pool!, now, t0, t1),
+    };
+  }));
+  function y(chart: Chart, g: number): number {
+    return chart.top + T + (1 - g / chart.pool) * (height - T - B);
   }
 
-  const jobsById = $derived(new Map(shown.map((j) => [j.id, j])));
-  const cloudById = $derived(new Map([...cloudShown, ...cpuShown].map((j) => [j.id, j])));
+  const laneJobs = $derived(new Map([...cloudShown, ...cpuShown].map((j) => [jobKey(j), j])));
   const lanes = $derived.by(() => {
-    const cpu = cpuLane(cpuShown, cpuSlots, now, t0, t1, "CPU");
-    return [...(cpu ? [cpu] : []), ...cloudLanes(cloudShown, now, t0, t1)];
+    const cpu = hosts.flatMap((h) => {
+      const mine = cpuShown.filter((j) => (j.machine ?? null) === h.name);
+      const lane = cpuLane(mine, h.cpuSlots, now, t0, t1, h.name ? `${h.name} · CPU` : "CPU");
+      return lane ? [lane] : [];
+    });
+    return [...cpu, ...cloudLanes(cloudShown, now, t0, t1)];
   });
 
   // Each lane: a header line naming the account, then one row per attempt running at once.
@@ -287,16 +317,15 @@
     return top + LANE_HEAD + row * (ROW_H + ROW_GAP);
   }
   const laneBoxes = $derived.by(() => {
-    let top = height + LANES_GAP;
+    let top = chartsHeight + LANES_GAP;
     return lanes.map((lane) => {
       const box = { lane, top, bottom: rowY(top, lane.rows) - ROW_GAP };
       top = box.bottom + LANE_PAD;
       return box;
     });
   });
-  const svgHeight = $derived(laneBoxes.length ? laneBoxes[laneBoxes.length - 1].bottom + 2 : height);
-  const laidOut = $derived(gpuChart ? layout(shown, pool, now, t0, t1) : []);
-  const isEmpty = $derived(laidOut.length === 0 && (gpuChart || lanes.length === 0));
+  const svgHeight = $derived(laneBoxes.length ? laneBoxes[laneBoxes.length - 1].bottom + 2 : chartsHeight);
+  const isEmpty = $derived(charts.every((c) => c.blocks.length === 0) && (charts.length > 0 || lanes.length === 0));
   const ticks = $derived(timeTicks(t0, t1, width));
   const step = $derived(tickStep(t0, t1, width));
 
@@ -305,9 +334,9 @@
   }
 
   function ariaLabel(job: JobView, kind: BlockKind, start: number, end: number): string {
-    if (kind === "run") return `#${jobLabel(job.id)} ${job.name}, running until ~${when(end, now)}`;
-    if (kind === "past") return `#${jobLabel(job.id)} ${job.name}, ran ${when(start, now)}–${when(end, now)}`;
-    return `#${jobLabel(job.id)} ${job.name}, projected ${when(start, now)}–${when(end, now)}`;
+    if (kind === "run") return `#${jobLabel(job.id, job.machine)} ${job.name}, running until ~${when(end, now)}`;
+    if (kind === "past") return `#${jobLabel(job.id, job.machine)} ${job.name}, ran ${when(start, now)}–${when(end, now)}`;
+    return `#${jobLabel(job.id, job.machine)} ${job.name}, projected ${when(start, now)}–${when(end, now)}`;
   }
 
   interface Tip { x: number; y: number; job: JobView; kind: BlockKind; start: number; end: number }
@@ -343,7 +372,7 @@
     return [span, of].filter(Boolean).join(" · ");
   }
   function cloudAria(job: JobView, lane: Lane, bar: LaneBar): string {
-    return `#${jobLabel(job.id)} ${job.name} on ${lane.target}, ${attemptLabel(job, bar)}`;
+    return `#${jobLabel(job.id, job.machine)} ${job.name} on ${lane.target}, ${attemptLabel(job, bar)}`;
   }
   function cloudState(job: JobView, bar: LaneBar): string {
     if (job.cpu) return bar.kind === "past" ? "lease released" : bar.kind === "plan" ? `queued · #${job.cpu.position} in line` : "running";
@@ -359,7 +388,8 @@
   }
   function open(job: JobView) {
     if (justDragged) return;
-    onopen(job.id);
+    if (job.machine) onopen(job.id, job.machine);
+    else onopen(job.id);
   }
   function onBlockKeydown(e: KeyboardEvent, job: JobView) {
     if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
@@ -374,7 +404,7 @@
 <div class="sec">
   <h3>
     Schedule
-    <span class="dim">{following ? (gpuChart ? "memory over time" : "slots over time") : `${when(t0, now)} – ${when(t1, now)}`}{loading ? " · loading…" : ""}</span>
+    <span class="dim">{following ? (gpuHosts.length ? "memory over time" : "slots over time") : `${when(t0, now)} – ${when(t1, now)}`}{loading ? " · loading…" : ""}</span>
     <span class="tlnav" role="toolbar" aria-label="Schedule range">
       {#each PRESETS as p (p.label)}
         <button class="chip" class:on={following && span === p.span} aria-pressed={following && span === p.span} onclick={() => showPreset(p.span)}>{p.label}</button>
@@ -386,7 +416,7 @@
   </h3>
   <div class="tlwrap" bind:clientWidth={wrapperWidth}>
     {#if isEmpty}
-      <div class="tlempty" style="height: {Math.max(height, 140)}px">
+      <div class="tlempty" style="height: {Math.max(chartsHeight, 140)}px">
         <img src={mascot.pick("hmm")} alt="" width="64" height="64" />
         <p>{following && t1 > now ? "Nothing scheduled." : loading ? "Looking back…" : "Nothing ran in this window."}</p>
       </div>
@@ -403,25 +433,34 @@
       onpointercancel={onpointerup}
       onpointerleave={() => (hoverX = null)}
     >
-      {#each gpuChart ? [0, pool / 2, pool] : [] as g (g)}
-        <line x1={L} x2={width - R} y1={y(g)} y2={y(g)} class="gridline" />
-        <text x={L - 6} y={y(g) + 4} text-anchor="end" class="axislabel">{Math.round(g / GIB)}G</text>
+      {#if charts.length === 0}
+        {#each ticks as t (t)}
+          <text x={x(t)} y={height - 7} text-anchor="middle" class="axislabel">{tickLabel(t, step)}</text>
+        {/each}
+      {/if}
+      {#each charts as chart, ci (chart.name ?? "")}
+      {#if chartHead}
+        <text x={L} y={chart.top - 5} class="lanename">{chart.name} · GPU memory</text>
+      {/if}
+      {#each [0, chart.pool / 2, chart.pool] as g (g)}
+        <line x1={L} x2={width - R} y1={y(chart, g)} y2={y(chart, g)} class="gridline" />
+        <text x={L - 6} y={y(chart, g) + 4} text-anchor="end" class="axislabel">{Math.round(g / GIB)}G</text>
       {/each}
       {#each ticks as t (t)}
-        {#if gpuChart}<line x1={x(t)} x2={x(t)} y1={T} y2={height - B} class="hourline" />{/if}
-        <text x={x(t)} y={height - 7} text-anchor="middle" class="axislabel">{tickLabel(t, step)}</text>
+        <line x1={x(t)} x2={x(t)} y1={chart.top + T} y2={chart.top + height - B} class="hourline" />
+        <text x={x(t)} y={chart.top + height - 7} text-anchor="middle" class="axislabel">{tickLabel(t, step)}</text>
       {/each}
-      {#each laidOut as b, i (`${b.id}:${b.kind}:${b.start}`)}
-        {@const job = jobsById.get(b.id)}
+      {#each chart.blocks as b, i (`${b.id}:${b.kind}:${b.start}`)}
+        {@const job = chart.byId.get(b.id)}
         {#if job}
           {@const X = x(b.start) + 1}
-          {@const Y = y(b.hi) + 1}
+          {@const Y = y(chart, b.hi) + 1}
           {@const w = Math.max(1.5, x(b.end) - x(b.start) - 2)}
-          {@const h = y(b.lo) - y(b.hi) - 2}
+          {@const h = y(chart, b.lo) - y(chart, b.hi) - 2}
           {@const c = jobColor(job)}
           {@const muted = mutedJobColor(job)}
-          {@const label = w > 60 ? `#${jobLabel(job.id)} ${job.name}` : w > 34 ? `#${jobLabel(job.id)}` : ""}
-          {@const clipId = `tl-clip-${uid}-${job.id}-${b.kind}-${i}`}
+          {@const label = w > 60 ? `#${jobLabel(job.id, job.machine)} ${job.name}` : w > 34 ? `#${jobLabel(job.id, job.machine)}` : ""}
+          {@const clipId = `tl-clip-${uid}-${ci}-${job.id}-${b.kind}-${i}`}
           <g
             role="button"
             tabindex="0"
@@ -461,7 +500,8 @@
           </g>
         {/if}
       {/each}
-      {#each laneBoxes as { lane, top, bottom } (`${lane.kind}:${lane.target}`)}
+      {/each}
+      {#each laneBoxes as { lane, top, bottom }, li (`${lane.kind}:${lane.target}`)}
         <g class="lane" data-lane={lane.target}>
           <path d={lane.kind === "cpu" ? CPU_PATH : CLOUD_PATH} transform="translate({L + 1} {top + 2}) scale(0.54)" class="laneic" class:cpu={lane.kind === "cpu"} />
           <text x={L + 17} y={top + 12} class="lanename">{lane.kind === "cpu" ? `${lane.target} · ${lane.rows} slot${lane.rows === 1 ? "" : "s"}` : lane.target}</text>
@@ -474,8 +514,8 @@
           {#each ticks as t (t)}
             <line x1={x(t)} x2={x(t)} y1={top + LANE_HEAD - 2} y2={bottom + 2} class="lanehour" />
           {/each}
-          {#each lane.bars as bar (`${bar.id}:${bar.attempt}`)}
-            {@const job = cloudById.get(bar.id)}
+          {#each lane.bars as bar, bi (`${bar.key ?? bar.id}:${bar.attempt}`)}
+            {@const job = laneJobs.get(bar.key ?? String(bar.id))}
             {#if job}
               {@const X = x(bar.start) + 1}
               {@const Y = rowY(top, bar.row)}
@@ -483,8 +523,8 @@
               {@const full = Math.max(w, x(bar.until ?? bar.end) - x(bar.start) - 2)}
               {@const c = jobColor(job)}
               {@const muted = mutedJobColor(job)}
-              {@const label = full > 60 ? `#${jobLabel(job.id)} ${job.name}` : full > 34 ? `#${jobLabel(job.id)}` : ""}
-              {@const clipId = `tl-lclip-${uid}-${job.id}-${bar.attempt}`}
+              {@const label = full > 60 ? `#${jobLabel(job.id, job.machine)} ${job.name}` : full > 34 ? `#${jobLabel(job.id, job.machine)}` : ""}
+              {@const clipId = `tl-lclip-${uid}-${li}-${bi}`}
               <g
                 role="button"
                 tabindex="0"
@@ -519,10 +559,10 @@
         </g>
       {/each}
       {#if now >= t0 && now <= t1}
-        {#if gpuChart}
-          <line x1={x(now)} x2={x(now)} y1={T - 4} y2={height - B} class="nowline" />
-          <circle cx={x(now)} cy={T - 4} r="3.5" class="nowdot" />
-        {/if}
+        {#each charts as chart (chart.name ?? "")}
+          <line x1={x(now)} x2={x(now)} y1={chart.top + T - 4} y2={chart.top + height - B} class="nowline" />
+          <circle cx={x(now)} cy={chart.top + T - 4} r="3.5" class="nowdot" />
+        {/each}
         {#each laneBoxes as { lane, top, bottom } (`${lane.kind}:${lane.target}`)}
           <line x1={x(now)} x2={x(now)} y1={top + LANE_HEAD - 2} y2={bottom + 2} class="nowline" />
         {/each}
@@ -545,14 +585,14 @@
 {#if ctip?.job.cpu}
   {@const c = ctip.job.cpu}
   <div class="tip" style="left: {ctip.x}px; top: {ctip.y}px">
-    <b>#{jobLabel(ctip.job.id)} {ctip.job.name}</b><br />
+    <b>#{jobLabel(ctip.job.id, ctip.job.machine)} {ctip.job.name}</b><br />
     <span class="dim">CPU slot {c.slot}{ctip.job.submitter ? ` · ${ctip.job.submitter}` : ""}{c.threads !== null ? ` · ${c.threads} thread${c.threads === 1 ? "" : "s"}` : ""}</span><br />
     {cloudState(ctip.job, ctip.bar)} · <span class="dim">{attemptLabel(ctip.job, ctip.bar)}</span>
   </div>
 {:else if ctip}
   {@const c = ctip.job.cloud!}
   <div class="tip" style="left: {ctip.x}px; top: {ctip.y}px">
-    <b>#{jobLabel(ctip.job.id)} {ctip.job.name}</b><br />
+    <b>#{jobLabel(ctip.job.id, ctip.job.machine)} {ctip.job.name}</b><br />
     <span class="dim">{c.gpu} on {ctip.lane.target}</span><br />
     {cloudState(ctip.job, ctip.bar)} · <span class="dim">{attemptLabel(ctip.job, ctip.bar)}</span><br />
     {cloudCost(ctip.job)}{c.job_cap !== null ? ` · cap ${money(c.job_cap)}` : ""}
@@ -561,7 +601,7 @@
 
 {#if tip}
   <div class="tip" style="left: {tip.x}px; top: {tip.y}px">
-    <b>#{jobLabel(tip.job.id)} {tip.job.name}</b><br />
+    <b>#{jobLabel(tip.job.id, tip.job.machine)} {tip.job.name}</b><br />
     <span class="dim">{kindLabel(tip.kind)} · {when(tip.start, now)}–{when(tip.end, now)}{tip.kind === "run" && tip.job.eta_source === "progress" ? " (from progress)" : ""}</span><br />
     ★ {tip.job.bid} · {tip.job.mode === "whole" ? "whole GPU" : fmtGib(tip.job.limit)}
   </div>

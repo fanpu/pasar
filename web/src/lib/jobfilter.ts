@@ -5,7 +5,11 @@ import type { JobState, JobView } from "./types";
 export type SortKey = "id" | "name" | "state" | "bid" | "memory" | "time" | "submitted" | "ended" | "by";
 export type StateFilter = "running" | "awaiting" | "queued" | "completed" | "failed" | "cancelled";
 export interface Sort { key: SortKey; desc: boolean }
-export interface Filter { q: string; states: StateFilter[]; tags: string[]; by: string[]; sort: Sort | null }
+export interface Filter {
+  q: string; states: StateFilter[]; tags: string[]; by: string[]; sort: Sort | null;
+  /** Cluster machines to show; absent outside a cluster or when not filtering by machine. */
+  machines?: string[];
+}
 
 export const EMPTY_FILTER: Filter = { q: "", states: [], tags: [], by: [], sort: null };
 export const STATE_FILTERS: StateFilter[] = ["running", "awaiting", "queued", "completed", "failed", "cancelled"];
@@ -32,24 +36,27 @@ export function parseFilter(search: string): Filter {
   const tags = dedupe(params.getAll("tag").filter((t) => t !== ""));
   const by = dedupe(params.getAll("by").filter((b) => b !== ""));
   const sort = parseSort(params.get("sort"));
-  return { q, states, tags, by, sort };
+  const machines = dedupe(params.getAll("machine").filter((m) => m !== ""));
+  return machines.length ? { q, states, tags, by, sort, machines } : { q, states, tags, by, sort };
 }
 
 /** Inverse of `parseFilter`: `""` when the filter is empty, else a `?`-prefixed query string with
- * params in a stable order (q, state, tag, by, sort) so URLs are predictable and diffable. */
+ * params in a stable order (q, state, tag, by, machine, sort) so URLs are predictable and diffable. */
 export function filterToSearch(f: Filter): string {
   const params = new URLSearchParams();
   if (f.q) params.set("q", f.q);
   for (const s of f.states) params.append("state", s);
   for (const t of f.tags) params.append("tag", t);
   for (const b of f.by) params.append("by", b);
+  for (const m of f.machines ?? []) params.append("machine", m);
   if (f.sort) params.set("sort", f.sort.desc ? `-${f.sort.key}` : f.sort.key);
   const s = params.toString();
   return s ? `?${s}` : "";
 }
 
 export function isActive(f: Filter): boolean {
-  return f.q !== "" || f.states.length > 0 || f.tags.length > 0 || f.by.length > 0 || f.sort !== null;
+  return f.q !== "" || f.states.length > 0 || f.tags.length > 0 || f.by.length > 0 || f.sort !== null
+    || (f.machines?.length ?? 0) > 0;
 }
 
 /** Maps a job's raw state onto a filter bucket: running and stopping both count as "running";
@@ -72,6 +79,7 @@ export function matches(job: JobView, f: Filter): boolean {
   if (f.states.length > 0 && !f.states.includes(stateFilterOf(job.state))) return false;
   if (f.tags.length > 0 && !f.tags.every((t) => job.tags.includes(t))) return false;
   if (f.by.length > 0 && !f.by.includes(job.submitter)) return false;
+  if (f.machines?.length && !f.machines.includes(job.machine ?? "")) return false;
   return true;
 }
 

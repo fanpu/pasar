@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-import { ApiError, followLog, getLog } from "../lib/api";
+import { ApiError, followLog, getLog, via } from "../lib/api";
 
   interface Props {
     id: number;
     follow: boolean;
     height?: number;
+    // A cluster peer that owns the job; its logs are read through this machine.
+    machine?: string | null;
   }
-  let { id, follow, height = 210 }: Props = $props();
+  let { id, follow, height = 210, machine = null }: Props = $props();
 
   const MAX_LINES = 5000;
   const NEAR_BOTTOM_PX = 40;
@@ -80,7 +82,7 @@ import { ApiError, followLog, getLog } from "../lib/api";
       while (!cancelled) {
         let chunk: { text: string; offset: number };
         try {
-          chunk = await getLog(forId, offset);
+          chunk = await getLog(forId, offset, ...via(machine));
         } catch (e) {
           if (cancelled || myGen !== loadGen) return;
           loadError = errorMessage(e);
@@ -131,7 +133,7 @@ import { ApiError, followLog, getLog } from "../lib/api";
       stopFollowing = followLog(forId, endOffset, (text) => appendText(text), () => {
         followingId = null;
         stopFollowing = null;
-      });
+      }, ...via(machine));
     }
   });
 

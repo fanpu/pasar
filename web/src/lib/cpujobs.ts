@@ -9,8 +9,10 @@ export function cpuJobId(row: CpuJobRow): number {
   return -row.id;
 }
 
-export function jobLabel(id: number): string {
-  return id < 0 ? `c${-id}` : String(id);
+/** In a cluster the label names the machine too: "spark·12", "mini·c3". */
+export function jobLabel(id: number, machine?: string): string {
+  const label = id < 0 ? `c${-id}` : String(id);
+  return machine ? `${machine}·${label}` : label;
 }
 
 export function isCpuJob(job: Pick<JobView, "id">): boolean {

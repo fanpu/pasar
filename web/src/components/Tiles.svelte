@@ -43,13 +43,13 @@
   const temp = $derived(latest(gpu?.temp_c));
   const util = $derived(latest(gpu?.util_pct));
   const segments = $derived(status === null ? [] : [
-    ...activeJobs.map((j) => ({ label: `#${j.id} ${gib(reserved(j))} GiB`, color: jobColor(j), percent: pct(reserved(j), status.pool) })),
+    ...activeJobs.map((j) => ({ label: `#${jobLabel(j.id, j.machine)} ${gib(reserved(j))} GiB`, color: jobColor(j), percent: pct(reserved(j), status.pool) })),
     ...(status.external > 0 ? [{ label: "other", color: "var(--ink-3)", percent: pct(status.external, status.pool) }] : []),
   ]);
 
   const slots = $derived(cpu?.capacity?.max_jobs ?? 0);
   const host = $derived(cpu?.host ?? null);
-  const cpuSegments = $derived(cpuRunning.map((j) => ({ label: `#${jobLabel(j.id)} ${j.name}`, color: jobColor(j), percent: pct(1, slots) })));
+  const cpuSegments = $derived(cpuRunning.map((j) => ({ label: `#${jobLabel(j.id, j.machine)} ${j.name}`, color: jobColor(j), percent: pct(1, slots) })));
   // Slots, requested threads and observed use are three different numbers: a slot is the only
   // thing the queue enforces; threads are what jobs were told to use; use is measured.
   // Labels from clients that don't record threads count as unknown, not as zero.

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fmtGib, gib, dur, hm, metric, reasonLabel } from "../lib/format";
   import { jobColor } from "../lib/colors";
+  import { jobKey } from "../lib/cluster";
   import { mascot } from "../lib/mascot.svelte";
   import { EMPTY_FILTER, effectiveSort, isActive, type Filter, type SortKey, type StateFilter } from "../lib/jobfilter";
   import FilterBar from "./FilterBar.svelte";
@@ -10,7 +11,7 @@
   import Sparkline from "./Sparkline.svelte";
   import StatePill from "./StatePill.svelte";
   import TagSummary from "./TagSummary.svelte";
-  import type { JobView, SparkMap } from "../lib/types";
+  import type { JobSpark, JobView } from "../lib/types";
 
   const ZERO_COUNTS: Record<StateFilter, number> = { running: 0, awaiting: 0, queued: 0, completed: 0, failed: 0, cancelled: 0 };
 
@@ -18,8 +19,10 @@
     jobs: JobView[];
     pool: number;
     now: number;
-    selected: number | null;
-    onopen: (id: number) => void;
+    // `jobKey` of the job whose panel is open.
+    selected: string | null;
+    // `machine` is passed only in a cluster.
+    onopen: (id: number, machine?: string) => void;
     filter?: Filter;
     total?: number;
     counts?: Record<StateFilter, number>;
@@ -29,15 +32,17 @@
     // not just the rows currently on screen. Defaults to `jobs` so callers/tests that don't pass
     // it (and aren't exercising more than one filter at once) keep working.
     sourceJobs?: JobView[];
-    // Row sparklines by job id, fetched on their own slow schedule (see lib/sparks.svelte.ts).
+    // Row sparklines by `jobKey`, fetched on their own slow schedule (see lib/sparks.svelte.ts).
     // Jobs that never reported a numeric metric are simply absent.
-    sparks?: SparkMap;
+    sparks?: Record<string, JobSpark>;
     onfilter?: (f: Filter, replace?: boolean) => void;
+    // The cluster's machine names, for the machine filter; empty outside a cluster.
+    machines?: string[];
   }
   let {
     jobs, now, selected, onopen,
     filter = EMPTY_FILTER, total = jobs.length, counts = ZERO_COUNTS, known = { tags: [], by: [] },
-    sourceJobs = jobs, sparks = {}, onfilter = () => {},
+    sourceJobs = jobs, sparks = {}, onfilter = () => {}, machines = [],
   }: Props = $props();
 
   const active = $derived(isActive(filter));
@@ -117,6 +122,10 @@
   function onByClick(e: MouseEvent, by: string): void {
     e.stopPropagation();
     addBy(by);
+  }
+  function onMachineClick(e: MouseEvent, machine: string): void {
+    e.stopPropagation();
+    if (!(filter.machines ?? []).includes(machine)) onfilter({ ...filter, machines: [...(filter.machines ?? []), machine] }, false);
   }
 
   const FINISHED_STATES = new Set<JobView["state"]>(["completed", "failed", "cancelled"]);
@@ -221,7 +230,7 @@
 
   /** The one metric pasar picked for this job's row, or null when it never reported numbers. */
   function spark(job: JobView) {
-    return sparks[job.id] ?? null;
+    return sparks[jobKey(job)] ?? null;
   }
 
   function cardMeta(job: JobView): string {
@@ -239,15 +248,17 @@
     return `ran ${dur(job.run_time)} · ended ${hm(job.end_time ?? now)}`;
   }
 
-  function open(id: number): void {
-    onopen(id);
+  function open(job: JobView): void {
+    if (job.machine) onopen(job.id, job.machine);
+    else onopen(job.id);
   }
-  function onActivate(e: KeyboardEvent, id: number): void {
+  function onActivate(e: KeyboardEvent, job: JobView): void {
     if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
       e.preventDefault(); // stop Space from scrolling the page
-      open(id);
+      open(job);
     }
   }
+  const STALE = "unreachable: its last known state";
 </script>
 
 {#snippet cloudBadge(job: JobView)}
@@ -260,14 +271,17 @@
       </svg>
     </span>
   {/if}
+  {#if job.machine}
+    <button type="button" class="mtag" title={job.stale ? `${job.machine} is ${STALE}` : undefined} onclick={(e) => onMachineClick(e, job.machine!)}>{job.machine}</button>
+  {/if}
 {/snippet}
 
 {#snippet row(job: JobView)}
-  <tr class="row" class:sel={selected === job.id} tabindex="0" onclick={() => open(job.id)} onkeydown={(e) => onActivate(e, job.id)}>
+  <tr class="row" class:sel={selected === jobKey(job)} class:stale={job.stale} tabindex="0" onclick={() => open(job)} onkeydown={(e) => onActivate(e, job)}>
     <td>
       <div class="jid">
         <JobSprite {job} />
-        <JobChip id={job.id} tags={job.tags} />
+        <JobChip id={job.id} tags={job.tags} machine={job.machine} />
         <div>
           <div class="jname">{job.name}</div>
           {#if job.tags.length > 0}
@@ -341,10 +355,10 @@
 {/snippet}
 
 {#snippet card(job: JobView)}
-  <div class="card" role="button" tabindex="0" class:sel={selected === job.id} onclick={() => open(job.id)} onkeydown={(e) => onActivate(e, job.id)}>
+  <div class="card" role="button" tabindex="0" class:sel={selected === jobKey(job)} class:stale={job.stale} onclick={() => open(job)} onkeydown={(e) => onActivate(e, job)}>
     <div class="top">
       <JobSprite {job} />
-      <JobChip id={job.id} tags={job.tags} />
+      <JobChip id={job.id} tags={job.tags} machine={job.machine} />
       <!-- Name, bid, tags, state and metric all live in this one column so they line up under
            the leading icons no matter how many of them render (chip alone, or chip + sprite),
            rather than the fixed `margin-left` a previous, icon-count-agnostic layout used. -->
@@ -397,7 +411,7 @@
       {#each SORT_OPTIONS as opt (optValue(opt))}<option value={optValue(opt)}>{opt.label}</option>{/each}
     </select>
   </h3>
-  <FilterBar {filter} {counts} {known} onchange={onfilter} />
+  <FilterBar {filter} {counts} {known} {machines} onchange={onfilter} />
   {#if filter.tags.length === 1}
     {#key filter.tags[0]}
       <TagSummary tag={filter.tags[0]} jobs={tagJobs} />
@@ -428,13 +442,13 @@
       {/snippet}
       {#snippet rows()}
         {#if active}
-          {#each jobs as job (job.id)}
+          {#each jobs as job (jobKey(job))}
             {@render row(job)}
           {/each}
         {:else}
           {#each groups as group (group.label)}
             <tr class="group"><td colspan="7">{group.label}</td></tr>
-            {#each group.jobs as job (job.id)}
+            {#each group.jobs as job (jobKey(job))}
               {@render row(job)}
             {/each}
           {/each}
@@ -442,13 +456,13 @@
       {/snippet}
       {#snippet cards()}
       {#if active}
-        {#each jobs as job (job.id)}
+        {#each jobs as job (jobKey(job))}
           {@render card(job)}
         {/each}
       {:else}
         {#each groups as group (group.label)}
           <div class="grp">{group.label}</div>
-          {#each group.jobs as job (job.id)}
+          {#each group.jobs as job (jobKey(job))}
             {@render card(job)}
           {/each}
         {/each}
@@ -467,6 +481,9 @@
   tr.row.sel td { background: #fdf0f5; }
   .statecell { display: inline-flex; align-items: center; gap: 5px; }
   .cloudbadge { display: inline-flex; color: var(--cloud-ic); }
+  .mtag { font-size: 10px; font-weight: 900; color: var(--ink-2); background: none; border: 1.5px solid var(--line-2); border-radius: 99px; padding: 0 6px; line-height: 1.4; cursor: pointer; }
+  .mtag:hover { color: var(--ink); border-color: var(--accent); }
+  tr.row.stale td, .card.stale { opacity: .5; }
   .cpubadge { font-size: 10px; font-weight: 900; color: var(--ink-2); border: 1.5px solid var(--line-2); border-radius: 5px; padding: 0 4px; line-height: 1.4; }
   .jsub.fail { color: var(--fail); }
   .jtags { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0; }

@@ -8,7 +8,7 @@ export class QueuePoll<T> {
   #request: AbortController | null = null;
   #timer?: ReturnType<typeof setTimeout>;
 
-  constructor(private read: (signal: AbortSignal) => Promise<T>, private repeat = true) {}
+  constructor(private read: (signal: AbortSignal) => Promise<T>, private repeat = true, private everyMs = 5000) {}
 
   async refresh(): Promise<void> {
     if (this.#request) return;
@@ -30,7 +30,7 @@ export class QueuePoll<T> {
       if (this.#request === request) {
         this.#request = null;
         this.refreshing = false;
-        if (this.repeat || this.failed) this.#timer = setTimeout(() => this.refresh(), 5000);
+        if (this.repeat || this.failed) this.#timer = setTimeout(() => this.refresh(), this.everyMs);
       }
     }
   }
