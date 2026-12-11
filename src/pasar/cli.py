@@ -16,7 +16,7 @@ from pasar import cpu, cpu_setup
 from pasar.cloud.check import CloudCheckResult, check_targets
 from pasar.config import DEFAULT_ADDRESS, load_config
 from pasar.guide import TOPICS, load_guide
-from pasar.units import fmt_duration, fmt_gib
+from pasar.units import fmt_duration, fmt_gib, parse_duration
 
 EX_USAGE, EX_UNAVAILABLE, EX_API = 64, 69, 70
 EX_CLOUD_CHECK = 1  # pasar cloud check: a target is unusable, or two share a workspace
@@ -373,6 +373,7 @@ def build_parser() -> Parser:
     cpu_run.add_argument("--threads", type=int,
                          help="math library thread cap (default: pool thread ceiling or 1)")
     cpu_run.add_argument("--name", help="label shown in queue status (default: executable name)")
+    cpu_run.add_argument("--time", help="estimated runtime shown on the dashboard, e.g. 2h30m")
     cpu_run.add_argument("command", nargs=argparse.REMAINDER,
                          help="command and arguments, following --")
     cpu_status.add_argument("--json", action="store_true", help="machine-readable output")
@@ -614,7 +615,8 @@ def run_cpu(args: argparse.Namespace) -> int:
         name = args.name if args.name is not None else Path(command[0]).name
         if not name.strip():
             raise ValueError("name must not be blank")
-        cpu.run(directory, args.limit, name, command, threads=args.threads)
+        est_runtime = None if args.time is None else parse_duration(args.time)
+        cpu.run(directory, args.limit, name, command, threads=args.threads, est_runtime=est_runtime)
         return 0
 
     snapshot = cpu.status(directory)

@@ -14,6 +14,7 @@ import uvicorn
 from pasar.api import create_app, create_cpu_app
 from pasar.cloud.providers import build_providers
 from pasar.config import Config, load_config
+from pasar.cpu_history import CpuRecorder
 from pasar.daemon import Daemon
 from pasar.db import Store
 from pasar.executor.systemd import SystemdExecutor
@@ -31,7 +32,8 @@ def split_bind(bind: str) -> tuple[str, int]:
     return host.strip("[]"), int(port)
 
 
-def build(cfg: Config, wake=lambda: None, shutdown: asyncio.Event | None = None):
+def build(cfg: Config, wake=lambda: None, shutdown: asyncio.Event | None = None,
+          cpu_recorder: CpuRecorder | None = None):
     data = Path(cfg.data_dir)
     (data / "jobs").mkdir(parents=True, exist_ok=True)
     store = Store(data / "pasar.db")
@@ -39,7 +41,8 @@ def build(cfg: Config, wake=lambda: None, shutdown: asyncio.Event | None = None)
     metrics = MetricsRecorder(prom, store) if prom else None
     daemon = Daemon(cfg, store, SystemdExecutor(), Probe(), data, metrics=metrics,
                     providers=build_providers(cfg, data))
-    return daemon, create_app(daemon, prom=prom, wake=wake, shutdown=shutdown)
+    return daemon, create_app(daemon, prom=prom, wake=wake, shutdown=shutdown,
+                              cpu_recorder=cpu_recorder)
 
 
 class _Server(uvicorn.Server):
@@ -95,12 +98,14 @@ async def _schedule(daemon: Daemon, tick: float, wakeup: asyncio.Event,
 async def serve(cfg: Config, *, cpu_only: bool = False) -> None:
     wakeup = asyncio.Event()
     shutdown = asyncio.Event()
+    recorder = CpuRecorder()
     if cpu_only or sys.platform == "darwin":
-        app = create_cpu_app(cfg)
+        app = create_cpu_app(cfg, cpu_recorder=recorder)
         daemon = None
     else:
-        daemon, app = build(cfg, wake=wakeup.set, shutdown=shutdown)
+        daemon, app = build(cfg, wake=wakeup.set, shutdown=shutdown, cpu_recorder=recorder)
         daemon.reconcile()
+    recorder.start()
 
     addresses = cfg.addresses()
     servers = uvicorn_servers(app, addresses)
@@ -125,6 +130,7 @@ async def serve(cfg: Config, *, cpu_only: bool = False) -> None:
         tasks = [_schedule(daemon, cfg.tick, wakeup, shutdown)] if daemon is not None else []
         await asyncio.gather(*tasks, *(s.serve() for s in servers))
     finally:
+        recorder.stop()
         for sig in SHUTDOWN_SIGNALS:
             running_loop.remove_signal_handler(sig)
 

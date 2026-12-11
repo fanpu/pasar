@@ -67,6 +67,7 @@ def test_uvicorn_servers_bind_to_addresses_not_just_extra_bind(tmp_path):
 
 @pytest.mark.parametrize(("platform", "flag"), [("darwin", False), ("linux", True)])
 def test_cpu_only_server_never_builds_gpu_daemon(tmp_path, monkeypatch, platform, flag):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     cfg = Config(data_dir=str(tmp_path / "unused"))
     monkeypatch.setattr(server.sys, "platform", platform)
     monkeypatch.setattr(server, "build", lambda *a, **kw: pytest.fail("GPU scheduler started"))

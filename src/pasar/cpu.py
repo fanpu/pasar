@@ -153,7 +153,7 @@ def try_acquire(
             try:
                 with os.fdopen(os.dup(slot.fd), "w", encoding="utf-8") as stream:
                     stream.truncate(0)
-                    json.dump({**label, "pid": os.getpid()}, stream)
+                    json.dump({**label, "pid": os.getpid(), "acquired_at": time.time()}, stream)
                 if on_acquired is not None:
                     on_acquired()
             except BaseException:
@@ -184,7 +184,7 @@ class _Ticket:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
                 with os.fdopen(os.dup(fd), "w", encoding="utf-8") as stream:
-                    json.dump(label, stream)
+                    json.dump({**label, "queued_at": time.time()}, stream)
             except BaseException:
                 self.release()
                 raise
@@ -264,12 +264,16 @@ def _setting(value: int | None, ceiling: int | None, flag: str) -> int:
 
 def run(
     directory: Path, limit: int | None, name: str, command: list[str], *, threads: int | None = None,
+    est_runtime: int | None = None,
 ) -> None:
     """Wait for a CPU lease and replace this process with the foreground command."""
     capacity = read_capacity(directory)
     limit = _setting(limit, capacity.max_jobs if capacity else None, "--limit")
-    _setting(threads, capacity.threads_per_job if capacity else None, "--threads")
-    label = {"client": "pasar", "name": name, "project": "Pasar", "run": name, "pid": os.getpid()}
+    expected = _setting(threads, capacity.threads_per_job if capacity else None, "--threads")
+    label = {"client": "pasar", "name": name, "project": "Pasar", "run": name, "pid": os.getpid(),
+             "threads": expected}
+    if est_runtime is not None:
+        label["est_runtime"] = est_runtime
     ticket = _Ticket(directory, limit, {**label, "root": str(directory.resolve())})
     slot = None
 
@@ -287,6 +291,14 @@ def run(
                 time.sleep(POLL_INTERVAL_S)
         capacity = read_capacity(directory)
         threads = _setting(threads, capacity.threads_per_job if capacity else None, "--threads")
+        if threads != expected:
+            # The pool's thread ceiling changed while this command waited.
+            with (allocation_lock(directory),
+                  os.fdopen(os.dup(slot.fd), "r+", encoding="utf-8") as stream):
+                written = _read_label(stream)
+                stream.seek(0)
+                stream.truncate()
+                json.dump({**written, "threads": threads}, stream)
         env = thread_environment(threads)
         os.set_inheritable(slot.fd, True)
         # Python ignores these signals. Restore the usual dispositions for the command.

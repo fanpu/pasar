@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -20,6 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from pasar import __version__, cpu
 from pasar.config import Config
+from pasar.cpu_history import CpuRecorder
 from pasar.daemon import UNSET, Conflict, Daemon, NotFound
 from pasar.guide import load_guide
 from pasar.mascot import manifest, resolve, resolve_builtin, resolve_job
@@ -213,7 +215,8 @@ def _new_app(cfg: Config, allowed_hosts: list[str] | None) -> FastAPI:
 
 def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: None,
                allowed_hosts: list[str] | None = None, webui_dir: Path | None = None,
-               shutdown: asyncio.Event | None = None) -> FastAPI:
+               shutdown: asyncio.Event | None = None,
+               cpu_recorder: CpuRecorder | None = None) -> FastAPI:
     cfg = daemon.cfg
     app = _new_app(cfg, allowed_hosts)
 
@@ -420,50 +423,39 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
     async def llms_cloud_txt():
         return PlainTextResponse(load_guide("cloud"))
 
-    _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=True)
+    _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=True, recorder=cpu_recorder)
     return app
 
 
 def create_cpu_app(cfg: Config, *, allowed_hosts: list[str] | None = None,
-                   webui_dir: Path | None = None) -> FastAPI:
+                   webui_dir: Path | None = None,
+                   cpu_recorder: CpuRecorder | None = None) -> FastAPI:
     """Serve the CPU queue dashboard without starting a GPU scheduler or opening its database."""
     app = _new_app(cfg, allowed_hosts)
-    _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=False)
+    _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=False, recorder=cpu_recorder)
     return app
 
 
-def _cpu_identity(row: dict) -> dict:
-    # Admission clients own their lock metadata. Project only the user-facing identifiers.
-    labels = {
-        key: row[key] if isinstance(row.get(key), str) else None for key in ("name", "run", "project")
-    }
-    # Older clients label tickets with a checkout root and a run ID, without a project title.
-    root = row.get("root")
-    if labels["run"] and not labels["project"] and isinstance(root, str):
-        path = Path(root)
-        if path.is_absolute() and path.name not in ("", ".."):
-            labels["project"] = path.name
-    return labels
+def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, gpu_dashboard: bool,
+                          recorder: CpuRecorder | None):
+    recorder = CpuRecorder() if recorder is None else recorder
 
-
-def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, gpu_dashboard: bool):
     @app.get("/api/cpu")
     def cpu_status():
-        """Live leases and waiting tickets from the default host-local CPU pool."""
+        """Running, queued and recently ended jobs from the default host-local CPU pool."""
         # File locking may wait for an admission in progress. FastAPI runs sync endpoints
         # in a worker thread, keeping both the GPU scheduler and the dashboard responsive.
         try:
-            snapshot = cpu.status(cpu.default_directory())
+            capacity = cpu.read_capacity(recorder.directory)
+            if not recorder.running:  # no pasard sampler: read the queue for this request
+                recorder.sample()
         except (OSError, ValueError):
             raise HTTPException(503, "Cannot read the CPU queue") from None
         return {
             "gpu_dashboard": gpu_dashboard,
-            "capacity": snapshot["capacity"],
-            "holders": [{"slot": row["slot"], **_cpu_identity(row)} for row in snapshot["holders"]],
-            "waiters": [
-                {"position": position, "limit": row["limit"], **_cpu_identity(row)}
-                for position, row in enumerate(snapshot["waiters"], 1)
-            ],
+            "capacity": asdict(capacity) if capacity else None,
+            "host": recorder.host(),
+            "jobs": recorder.jobs(),
         }
 
     @app.get("/api/mascot")
