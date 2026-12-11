@@ -235,6 +235,7 @@
 
   function cardMeta(job: JobView): string {
     if (job.cpu) {
+      if (!isLive(job) && job.cpu.starts === null) return `CPU ${cpuUse(job)}`;
       const time = isLive(job) ? `${dur(job.run_time)} ${expectedText(job)}`.trim() : queuedStart(job);
       return `${time} · CPU ${cpuUse(job)}`;
     }
