@@ -1,5 +1,5 @@
 import type {
-  CpuSnapshot, ModalQueueSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
+  ClusterSnapshot, CpuSnapshot, ModalQueueSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
   SparkMap, SubmitBody,
 } from "./types";
 
@@ -39,8 +39,29 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   return (await res.json()) as T;
 }
 
-export function getJob(id: number): Promise<JobDetail> {
-  return request("GET", `/api/jobs/${id}`);
+/** `/api/<rest>` on this machine, or on a cluster peer through `/api/machines/<name>/<rest>`. */
+export function at(machine: string | null | undefined, rest: string): string {
+  return machine ? `/api/machines/${encodeURIComponent(machine)}/${rest}` : `/api/${rest}`;
+}
+
+/** The trailing `machine` argument for the calls below: none for this machine, so a call for
+ * one of its own jobs is exactly what it was before clusters. */
+export function via(machine: string | null | undefined): [] | [string] {
+  return machine ? [machine] : [];
+}
+
+/** Every machine in the cluster; null from a pasard without one (404). */
+export async function getCluster(signal: AbortSignal): Promise<ClusterSnapshot | null> {
+  try {
+    return await request<ClusterSnapshot>("GET", "/api/cluster", undefined, signal);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+export function getJob(id: number, machine: string | null = null): Promise<JobDetail> {
+  return request("GET", at(machine, `jobs/${id}`));
 }
 /** Jobs with an attempt somewhere in `[since, until)`, finished or not. */
 export function getJobsBetween(since: number, until: number): Promise<JobView[]> {
@@ -50,18 +71,18 @@ export function getJobsBetween(since: number, until: number): Promise<JobView[]>
 export function getAllJobs(): Promise<JobView[]> {
   return request("GET", "/api/jobs?all=true");
 }
-export function getEvents(id: number): Promise<JobEvent[]> {
-  return request("GET", `/api/jobs/${id}/events`);
+export function getEvents(id: number, machine: string | null = null): Promise<JobEvent[]> {
+  return request("GET", at(machine, `jobs/${id}/events`));
 }
-export function getUsage(id: number): Promise<Series> {
-  return request("GET", `/api/jobs/${id}/usage`);
+export function getUsage(id: number, machine: string | null = null): Promise<Series> {
+  return request("GET", at(machine, `jobs/${id}/usage`));
 }
-export function getMetrics(id: number): Promise<MetricSummary[]> {
-  return request("GET", `/api/jobs/${id}/metrics`);
+export function getMetrics(id: number, machine: string | null = null): Promise<MetricSummary[]> {
+  return request("GET", at(machine, `jobs/${id}/metrics`));
 }
 /** Row sparklines for many jobs at once — one request for the whole table. */
-export function getSparks(ids: number[]): Promise<SparkMap> {
-  return request("GET", `/api/sparks?ids=${ids.join(",")}`);
+export function getSparks(ids: number[], machine: string | null = null): Promise<SparkMap> {
+  return request("GET", at(machine, `sparks?ids=${ids.join(",")}`));
 }
 export function getModalQueue(signal: AbortSignal): Promise<ModalQueueSnapshot> {
   return request("GET", "/api/modal-queue", undefined, signal);
@@ -69,39 +90,41 @@ export function getModalQueue(signal: AbortSignal): Promise<ModalQueueSnapshot> 
 export function getCpu(signal: AbortSignal): Promise<CpuSnapshot> {
   return request("GET", "/api/cpu", undefined, signal);
 }
-export function getGpu(minutes = 30): Promise<GpuSeries> {
-  return request("GET", `/api/gpu?minutes=${minutes}`);
+export function getGpu(minutes = 30, machine: string | null = null): Promise<GpuSeries> {
+  return request("GET", at(machine, `gpu?minutes=${minutes}`));
 }
 export function getMascot(): Promise<MascotManifest> {
   return request("GET", "/api/mascot");
 }
-export function getLog(id: number, offset = 0): Promise<{ text: string; offset: number }> {
-  return request("GET", `/api/jobs/${id}/logs?offset=${offset}`);
+export function getLog(id: number, offset = 0, machine: string | null = null): Promise<{ text: string; offset: number }> {
+  return request("GET", at(machine, `jobs/${id}/logs?offset=${offset}`));
 }
-export function cancelJob(id: number): Promise<JobView> {
-  return request("POST", `/api/jobs/${id}/cancel`);
+export function cancelJob(id: number, machine: string | null = null): Promise<JobView> {
+  return request("POST", at(machine, `jobs/${id}/cancel`));
 }
 /** Approves a cloud job's cost so it can start (or resume) — or, with `extend`, raises a
  * *running* job's approved ceiling to cover what `needs_more_time` says it now needs. `target`
  * is the account the person was shown: a group job can move to another before it launches, and
  * the daemon refuses (409) rather than spend a different person's credit on this yes. `maxCost`
  * raises the job's own --max-cost on the way (a person's call only; never lowers it). */
-export function approve(id: number, extend = false, target?: string, maxCost?: number): Promise<JobView> {
+export function approve(
+  id: number, extend = false, target?: string, maxCost?: number, machine: string | null = null,
+): Promise<JobView> {
   const q = new URLSearchParams();
   if (extend) q.set("extend", "1");
   if (target !== undefined) q.set("target", target);
   if (maxCost !== undefined) q.set("max_cost", String(maxCost));
   const qs = q.toString();
-  return request("POST", `/api/jobs/${id}/approve${qs ? `?${qs}` : ""}`);
+  return request("POST", at(machine, `jobs/${id}/approve${qs ? `?${qs}` : ""}`));
 }
-export function reject(id: number): Promise<JobView> {
-  return request("POST", `/api/jobs/${id}/reject`);
+export function reject(id: number, machine: string | null = null): Promise<JobView> {
+  return request("POST", at(machine, `jobs/${id}/reject`));
 }
-export function setBid(id: number, bid: number, preempt: boolean): Promise<JobView> {
-  return request("PATCH", `/api/jobs/${id}`, { bid, preempt });
+export function setBid(id: number, bid: number, preempt: boolean, machine: string | null = null): Promise<JobView> {
+  return request("PATCH", at(machine, `jobs/${id}`), { bid, preempt });
 }
-export function restartJob(id: number, body?: RestartBody): Promise<JobView> {
-  return request("POST", `/api/jobs/${id}/restart`, body);
+export function restartJob(id: number, body?: RestartBody, machine: string | null = null): Promise<JobView> {
+  return request("POST", at(machine, `jobs/${id}/restart`), body);
 }
 export function submitJob(body: SubmitBody): Promise<JobView> {
   return request("POST", "/api/jobs", body);
@@ -119,6 +142,7 @@ export function followLog(
   offset: number,
   onText: (text: string) => void,
   onEnd: () => void,
+  machine: string | null = null,
 ): () => void {
   let latestOffset = offset;
   let es: EventSource | null = null;
@@ -126,7 +150,7 @@ export function followLog(
   let stopped = false;
 
   function connect(fromOffset: number): void {
-    const source = new EventSource(`/api/jobs/${id}/logs?follow=1&offset=${fromOffset}`);
+    const source = new EventSource(at(machine, `jobs/${id}/logs?follow=1&offset=${fromOffset}`));
     es = source;
     source.onmessage = (e) => {
       const data = JSON.parse(e.data) as { text: string; offset: number };
