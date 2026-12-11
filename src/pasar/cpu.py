@@ -271,7 +271,7 @@ def run(
     limit = _setting(limit, capacity.max_jobs if capacity else None, "--limit")
     expected = _setting(threads, capacity.threads_per_job if capacity else None, "--threads")
     label = {"client": "pasar", "name": name, "project": "Pasar", "run": name, "pid": os.getpid(),
-             "threads": expected}
+             "threads": expected, "limit": limit}
     if est_runtime is not None:
         label["est_runtime"] = est_runtime
     ticket = _Ticket(directory, limit, {**label, "root": str(directory.resolve())})
