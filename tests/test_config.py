@@ -311,3 +311,23 @@ def test_provider_from_group_is_false_once_provider_is_set_explicitly(tmp_path):
 def test_provider_from_group_is_false_without_a_group(tmp_path):
     cfg = _write(tmp_path, "[clouds.solo]\nbudget = { monthly = 5.0 }\n")
     assert cfg.clouds["solo"].provider == "solo" and not cfg.clouds["solo"].provider_from_group
+
+
+@pytest.mark.parametrize("content, match", [
+    ('[cluster]\nname = "mini"\npeers = { mini = "http://127.0.0.1:8750" }\n', "own name"),
+    ('[cluster]\nname = "mini"\npeers = { spark = "spark.example.ts.net" }\n', "URL"),
+    ('[cluster]\nname = "mini"\nleader = "spark"\n', "unknown config keys"),
+    ('[cluster]\nname = "mini"\npeers = { fake = "https://fake.example.ts.net" }\n'
+     '[clouds.fake]\nbudget.daily = 5\n', "ambiguous"),
+    ('[cluster]\nname = "fake"\n[clouds.fake]\nbudget.daily = 5\n', "ambiguous"),
+])
+def test_cluster_config_rejects_clashes_and_bad_peers(tmp_path, content, match):
+    with pytest.raises(ValueError, match=match):
+        _write(tmp_path, content)
+
+
+def test_cluster_config_keeps_peer_order_and_defaults_to_a_cluster_of_one(tmp_path):
+    cfg = _write(tmp_path, '[cluster]\nname = "mini"\n'
+                           'peers = { spark = "https://spark.example.ts.net:8451", b = "http://b:1" }\n')
+    assert cfg.cluster.name == "mini" and list(cfg.cluster.peers) == ["spark", "b"]
+    assert _write(tmp_path, "").cluster.peers == {}

@@ -1,9 +1,11 @@
 """Daemon settings from ~/.config/pasar/config.toml."""
 
 import os
+import socket
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pasar.units import GiB, parse_duration, parse_size
 
@@ -110,6 +112,37 @@ def _cloud_target(name: str, raw: dict) -> CloudTarget:
     )
 
 
+def _short_hostname() -> str:
+    return socket.gethostname().split(".")[0].lower()
+
+
+@dataclass
+class ClusterConfig:
+    """This machine's name and its peers' base URLs, in config order. No peers is a cluster of
+    one, which is how pasard behaves with no `[cluster]` table."""
+    name: str = field(default_factory=_short_hostname)
+    peers: dict[str, str] = field(default_factory=dict)
+
+
+def _cluster(raw: dict) -> ClusterConfig:
+    unknown = sorted(set(raw) - {"name", "peers"})
+    if unknown:
+        raise ValueError(f"unknown config keys in [cluster]: {', '.join(unknown)}")
+    name = raw.get("name", _short_hostname())
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"cluster.name must be a non-empty string, got {name!r}")
+    peers = raw.get("peers", {})
+    if not isinstance(peers, dict):
+        raise ValueError("cluster.peers must be a table of name = URL")
+    for peer, url in peers.items():
+        if peer == name:
+            raise ValueError(f"cluster peer {peer!r} has this machine's own name")
+        parts = urlsplit(url) if isinstance(url, str) else None
+        if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"cluster peer {peer!r} needs an http:// or https:// URL, got {url!r}")
+    return ClusterConfig(name=name, peers=dict(peers))
+
+
 @dataclass
 class Config:
     bind: list[str] = field(default_factory=list)
@@ -142,6 +175,7 @@ class Config:
     cloud_retention_days: int = 3
     allowed_hosts: list[str] = field(default_factory=list)
     clouds: dict[str, CloudTarget] = field(default_factory=dict)
+    cluster: ClusterConfig = field(default_factory=ClusterConfig)
 
     def groups(self) -> dict[str, list[CloudTarget]]:
         """Targets that share a `group`, in config order. A group is what `--on` may name when
@@ -179,6 +213,7 @@ def load_config(path: Path | None = None) -> Config:
     path = path or config_dir() / "config.toml"
     raw = tomllib.loads(path.read_text()) if path.exists() else {}
     clouds_raw = raw.pop("clouds", {})
+    cluster_raw = raw.pop("cluster", {})
     known = {f.name for f in fields(Config)}
     unknown = sorted(set(raw) - known)
     if unknown:
@@ -212,4 +247,10 @@ def load_config(path: Path | None = None) -> Config:
             raise ValueError(f"group {group!r} mixes providers ({', '.join(sorted(providers))}); "
                              "a group's members have to be interchangeable — set provider = on "
                              "each member, or use a group named after the provider they share")
+    cfg.cluster = _cluster(cluster_raw)
+    # Machines and cloud targets share the namespace `--on` resolves.
+    for machine in (cfg.cluster.name, *cfg.cluster.peers):
+        if machine in cfg.clouds or machine in cfg.groups():
+            raise ValueError(f"machine {machine!r} has the same name as a cloud target or group, "
+                             f"so `--on {machine}` would be ambiguous")
     return cfg
