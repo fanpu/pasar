@@ -1,7 +1,10 @@
+from contextlib import ExitStack
+
+import pytest
 from fastapi.testclient import TestClient
 
-from pasar import mascot
-from pasar.api import create_app
+from pasar import cpu, mascot
+from pasar.api import create_app, create_cpu_app
 from pasar.daemon import USAGE_HISTORY
 from pasar.models import State
 from pasar.units import GiB
@@ -164,3 +167,56 @@ def test_jobs_in_time_range(daemon, executor, make_spec):
     assert ids(since=t0 + 250) == [2]  # no until: open-ended; the running job has no end yet
     assert ids(since=t0 + 50, until=t0 + 10_000, state="completed") == [1]
     assert c.get("/api/jobs", params={"since": 10, "until": 5}).status_code == 422
+
+
+@pytest.mark.parametrize("gpu_dashboard", [False, True])
+def test_cpu_api_projects_live_locks_and_ticket_order(daemon, tmp_path, monkeypatch, gpu_dashboard):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    app = create_app(daemon) if gpu_dashboard else create_cpu_app(daemon.cfg)
+    client = TestClient(app, base_url="http://localhost")
+    empty = {"gpu_dashboard": gpu_dashboard, "capacity": None, "holders": [], "waiters": []}
+    assert client.get("/api/cpu").json() == empty
+    directory = cpu.default_directory()
+    assert not directory.exists()
+
+    private = {"command": "secret command", "root": "/private/checkout/example", "token": "secret"}
+    with ExitStack() as stack:
+        holder = cpu.try_acquire(
+            directory, 1, {**private, "name": "train", "run": "run-1", "project": "A project"},
+            waiter_path=None, first_eligible=lambda held: None,
+        )
+        stack.callback(holder.release)
+        (directory / "capacity.json").write_text('{"max_jobs": 1, "threads_per_job": 4}')
+        for label in ({**private, "run": "run-2"}, {**private, "name": {"bad": "shape"}}):
+            ticket = cpu._Ticket(directory, 1, label)
+            stack.callback(ticket.release)
+        assert client.get("/api/cpu").json() == {
+            "gpu_dashboard": gpu_dashboard, "capacity": {"max_jobs": 1, "threads_per_job": 4},
+            "holders": [{"slot": 0, "name": "train", "run": "run-1", "project": "A project"}],
+            "waiters": [
+                {"position": 1, "limit": 1, "name": None, "run": "run-2", "project": "example"},
+                {"position": 2, "limit": 1, "name": None, "run": None, "project": None},
+            ],
+        }
+        ticket.release()
+        assert len(client.get("/api/cpu").json()["waiters"]) == 1
+    assert client.get("/api/cpu").json() == {
+        **empty, "capacity": {"max_jobs": 1, "threads_per_job": 4},
+    }
+    (directory / "capacity.json").write_text("broken")
+    response = client.get("/api/cpu")
+    assert response.status_code == 503 and str(directory) not in response.text
+
+
+def test_cpu_only_dashboard_and_host_restrictions(daemon, tmp_path):
+    daemon.cfg.allowed_hosts = ["pasar.example.test"]
+    client = TestClient(create_cpu_app(daemon.cfg, webui_dir=make_webui(tmp_path)),
+                        base_url="http://pasar.example.test")
+    assert client.get("/", follow_redirects=False).headers["location"] == "/cpu"
+    for path in ("/cpu", "/cpu/"):
+        assert client.get(path).text == "<!doctype html><title>pasar</title>"
+    assert client.get("/assets/app-abc123.js").text == "console.log(1)"
+    assert client.get("/mascot/builtin/idle.png").status_code == 200
+    assert client.get("/api/cpu", headers={"Host": "other.example.test"}).status_code == 400
+    assert client.get("/api/jobs").status_code == 404
+    assert client.post("/api/jobs", json={}).status_code == 405

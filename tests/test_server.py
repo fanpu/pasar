@@ -1,3 +1,8 @@
+import asyncio
+
+import pytest
+
+from pasar import server
 from pasar.config import DEFAULT_ADDRESS, CloudTarget, Config
 from pasar.server import build, split_bind, tick_and_housekeep, uvicorn_servers
 
@@ -57,3 +62,24 @@ def test_uvicorn_servers_bind_to_addresses_not_just_extra_bind(tmp_path):
     servers = uvicorn_servers(app, cfg.addresses())
     hosts_ports = [(s.config.host, s.config.port) for s in servers]
     assert hosts_ports == [split_bind(DEFAULT_ADDRESS), ("100.64.0.1", 9001)]
+
+
+
+@pytest.mark.parametrize(("platform", "flag"), [("darwin", False), ("linux", True)])
+def test_cpu_only_server_never_builds_gpu_daemon(tmp_path, monkeypatch, platform, flag):
+    cfg = Config(data_dir=str(tmp_path / "unused"))
+    monkeypatch.setattr(server.sys, "platform", platform)
+    monkeypatch.setattr(server, "build", lambda *a, **kw: pytest.fail("GPU scheduler started"))
+
+    class Listener:
+        async def serve(self):
+            pass
+
+    def listeners(app, addresses):
+        assert "/api/cpu" in {route.path for route in app.routes}
+        assert addresses == cfg.addresses()
+        return [Listener()]
+
+    monkeypatch.setattr(server, "uvicorn_servers", listeners)
+    asyncio.run(server.serve(cfg, cpu_only=flag))
+    assert not (tmp_path / "unused").exists()

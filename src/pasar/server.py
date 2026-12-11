@@ -1,15 +1,17 @@
 """`pasard`: run the scheduler loop and the HTTP API in one process."""
 
+import argparse
 import asyncio
 import contextlib
 import logging
 import signal
+import sys
 import time
 from pathlib import Path
 
 import uvicorn
 
-from pasar.api import create_app
+from pasar.api import create_app, create_cpu_app
 from pasar.cloud.providers import build_providers
 from pasar.config import Config, load_config
 from pasar.daemon import Daemon
@@ -78,21 +80,27 @@ def tick_and_housekeep(daemon: Daemon, last_housekeep: float) -> float:
     return last_housekeep
 
 
-async def serve(cfg: Config) -> None:
+async def _schedule(daemon: Daemon, tick: float, wakeup: asyncio.Event,
+                    shutdown: asyncio.Event) -> None:
+    last_housekeep = 0.0
+    while not shutdown.is_set():
+        last_housekeep = tick_and_housekeep(daemon, last_housekeep)
+        try:
+            await asyncio.wait_for(wakeup.wait(), timeout=tick)
+        except TimeoutError:
+            pass
+        wakeup.clear()
+
+
+async def serve(cfg: Config, *, cpu_only: bool = False) -> None:
     wakeup = asyncio.Event()
     shutdown = asyncio.Event()
-    daemon, app = build(cfg, wake=wakeup.set, shutdown=shutdown)
-    daemon.reconcile()
-
-    async def loop():
-        last_housekeep = 0.0
-        while not shutdown.is_set():
-            last_housekeep = tick_and_housekeep(daemon, last_housekeep)
-            try:
-                await asyncio.wait_for(wakeup.wait(), timeout=cfg.tick)
-            except TimeoutError:
-                pass
-            wakeup.clear()
+    if cpu_only or sys.platform == "darwin":
+        app = create_cpu_app(cfg)
+        daemon = None
+    else:
+        daemon, app = build(cfg, wake=wakeup.set, shutdown=shutdown)
+        daemon.reconcile()
 
     addresses = cfg.addresses()
     servers = uvicorn_servers(app, addresses)
@@ -114,7 +122,8 @@ async def serve(cfg: Config) -> None:
         running_loop.add_signal_handler(sig, request_shutdown)
 
     try:
-        await asyncio.gather(loop(), *(s.serve() for s in servers))
+        tasks = [_schedule(daemon, cfg.tick, wakeup, shutdown)] if daemon is not None else []
+        await asyncio.gather(*tasks, *(s.serve() for s in servers))
     finally:
         for sig in SHUTDOWN_SIGNALS:
             running_loop.remove_signal_handler(sig)
@@ -122,4 +131,8 @@ async def serve(cfg: Config) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    asyncio.run(serve(load_config()))
+    parser = argparse.ArgumentParser(description="Serve the Pasar scheduler and dashboard")
+    parser.add_argument("--cpu-only", action="store_true",
+                        help="serve the read-only CPU queue dashboard (default on macOS)")
+    args = parser.parse_args()
+    asyncio.run(serve(load_config(), cpu_only=args.cpu_only))

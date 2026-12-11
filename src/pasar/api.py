@@ -1,4 +1,4 @@
-"""HTTP API. Handlers are async so they run on the daemon's event loop, never racing a tick."""
+"""HTTP API. Handlers that read or change GPU scheduler state run on the daemon's event loop."""
 
 import asyncio
 import json
@@ -12,12 +12,13 @@ from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
     PlainTextResponse,
+    RedirectResponse,
     StreamingResponse,
 )
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from pasar import __version__
+from pasar import __version__, cpu
 from pasar.config import Config
 from pasar.daemon import UNSET, Conflict, Daemon, NotFound
 from pasar.guide import load_guide
@@ -199,17 +200,22 @@ def _default_allowed_hosts(cfg: Config) -> list[str]:
     return sorted(hosts)
 
 
-def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: None,
-               allowed_hosts: list[str] | None = None, webui_dir: Path | None = None,
-               shutdown: asyncio.Event | None = None) -> FastAPI:
+def _new_app(cfg: Config, allowed_hosts: list[str] | None) -> FastAPI:
     app = FastAPI(title="pasar", version=__version__)
-    cfg = daemon.cfg
     # `allowed_hosts` here is *extra* names on top of the production defaults below (e.g.
     # TestClient's "testserver"); it must never be used to widen what production allows.
     hosts = _default_allowed_hosts(cfg)
     if allowed_hosts:
         hosts = [*hosts, *allowed_hosts]
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
+    return app
+
+
+def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: None,
+               allowed_hosts: list[str] | None = None, webui_dir: Path | None = None,
+               shutdown: asyncio.Event | None = None) -> FastAPI:
+    cfg = daemon.cfg
+    app = _new_app(cfg, allowed_hosts)
 
     @app.exception_handler(NotFound)
     async def _not_found(request: Request, exc: NotFound):
@@ -406,6 +412,60 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
         return StreamingResponse(_stream_updates(daemon, snapshot, limit, shutdown=shutdown),
                                  media_type="text/event-stream")
 
+    @app.get("/llms.txt")
+    async def llms_txt():
+        return PlainTextResponse(load_guide())
+
+    @app.get("/llms-cloud.txt")
+    async def llms_cloud_txt():
+        return PlainTextResponse(load_guide("cloud"))
+
+    _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=True)
+    return app
+
+
+def create_cpu_app(cfg: Config, *, allowed_hosts: list[str] | None = None,
+                   webui_dir: Path | None = None) -> FastAPI:
+    """Serve the CPU queue dashboard without starting a GPU scheduler or opening its database."""
+    app = _new_app(cfg, allowed_hosts)
+    _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=False)
+    return app
+
+
+def _cpu_identity(row: dict) -> dict:
+    # Admission clients own their lock metadata. Project only the user-facing identifiers.
+    labels = {
+        key: row[key] if isinstance(row.get(key), str) else None for key in ("name", "run", "project")
+    }
+    # Older clients label tickets with a checkout root and a run ID, without a project title.
+    root = row.get("root")
+    if labels["run"] and not labels["project"] and isinstance(root, str):
+        path = Path(root)
+        if path.is_absolute() and path.name not in ("", ".."):
+            labels["project"] = path.name
+    return labels
+
+
+def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, gpu_dashboard: bool):
+    @app.get("/api/cpu")
+    def cpu_status():
+        """Live leases and waiting tickets from the default host-local CPU pool."""
+        # File locking may wait for an admission in progress. FastAPI runs sync endpoints
+        # in a worker thread, keeping both the GPU scheduler and the dashboard responsive.
+        try:
+            snapshot = cpu.status(cpu.default_directory())
+        except (OSError, ValueError):
+            raise HTTPException(503, "Cannot read the CPU queue") from None
+        return {
+            "gpu_dashboard": gpu_dashboard,
+            "capacity": snapshot["capacity"],
+            "holders": [{"slot": row["slot"], **_cpu_identity(row)} for row in snapshot["holders"]],
+            "waiters": [
+                {"position": position, "limit": row["limit"], **_cpu_identity(row)}
+                for position, row in enumerate(snapshot["waiters"], 1)
+            ],
+        }
+
     @app.get("/api/mascot")
     async def mascot_manifest():
         return manifest(Path(cfg.mascot_dir))
@@ -431,14 +491,6 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
             raise HTTPException(404)
         return FileResponse(path, headers={"Cache-Control": "max-age=300"})
 
-    @app.get("/llms.txt")
-    async def llms_txt():
-        return PlainTextResponse(load_guide())
-
-    @app.get("/llms-cloud.txt")
-    async def llms_cloud_txt():
-        return PlainTextResponse(load_guide("cloud"))
-
     ui = WEBUI_DIR if webui_dir is None else webui_dir
     assets = (ui / "assets").resolve()
 
@@ -453,9 +505,9 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
     async def spa(path: str):
         if path.startswith(("api/", "mascot/")) or path in ("api", "mascot"):
             raise HTTPException(404)
+        if not gpu_dashboard and path.rstrip("/") != "cpu":
+            return RedirectResponse("/cpu")
         index = ui / "index.html"
         if not index.is_file():
             return HTMLResponse(_UNBUILT, status_code=503)
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
-
-    return app
