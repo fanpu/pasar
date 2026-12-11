@@ -12,6 +12,25 @@ pasar cpu run --name build -- python build.py --verbose
 pasar cpu status --json
 ```
 
+## Web dashboard
+
+Open `/cpu` on the Pasar dashboard to see the configured job and thread limits, occupied slots,
+and the order of waiting jobs. The page observes the local queue used by `pasar cpu status`.
+Jobs continue independently when you close the page or restart the web service.
+
+For a standalone viewer on macOS or Linux, build the web assets before installing from source.
+From the repository root, run:
+
+```sh
+(cd web && npm ci && npm run build)
+uv tool install --force --reinstall .
+pasard --cpu-only
+```
+
+Open <http://127.0.0.1:8750/cpu>. To keep the viewer running on macOS, use the absolute path
+from `command -v pasard` with the argument `--cpu-only` in a per-user launchd agent with
+`RunAtLoad` and `KeepAlive` enabled. Use the same user and state directory as the CPU jobs.
+
 ## Pool capacity
 
 `pasar cpu setup` detects the CPUs available to the process, including CPU affinity and cgroup

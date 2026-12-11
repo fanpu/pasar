@@ -61,6 +61,9 @@ From the clone, install the CLI with `uv tool install .`.
     pasar cpu run --name report -- python build_report.py --format html
     pasar cpu status
 
+Open **CPU queue** in the web UI for live slot occupancy and the waiting order. On a CPU-only
+machine, build the web assets and start the [read-only dashboard](docs/cpu.md#web-dashboard).
+
 Use `--directory DIR` on all three subcommands for a separate pool. See
 [docs/cpu.md](docs/cpu.md) for capacity setup, queue behavior, and the Python admission API.
 
