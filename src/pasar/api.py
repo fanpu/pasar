@@ -16,7 +16,6 @@ from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
     PlainTextResponse,
-    RedirectResponse,
     StreamingResponse,
 )
 from pydantic import BaseModel, Field, field_validator
@@ -807,10 +806,8 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
 
     @app.get("/{path:path}", include_in_schema=False)
     async def spa(path: str):
-        if path.startswith(("api/", "mascot/")) or path in ("api", "mascot"):
+        if path.startswith(("api/", "mascot/")) or path.rstrip("/") in ("api", "mascot", "cpu"):
             raise HTTPException(404)
-        if path.rstrip("/") == "cpu":
-            return RedirectResponse("/")  # the CPU queue moved onto the main dashboard
         index = ui / "index.html"
         if not index.is_file():
             return HTMLResponse(_UNBUILT, status_code=503)

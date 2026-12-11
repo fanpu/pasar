@@ -220,7 +220,7 @@ def test_cpu_only_dashboard_and_host_restrictions(daemon, tmp_path):
                         base_url="http://pasar.example.test")
     assert client.get("/").text == "<!doctype html><title>pasar</title>"
     for path in ("/cpu", "/cpu/"):
-        assert client.get(path, follow_redirects=False).headers["location"] == "/"
+        assert client.get(path, follow_redirects=False).status_code == 404
     assert client.get("/assets/app-abc123.js").text == "console.log(1)"
     assert client.get("/mascot/builtin/idle.png").status_code == 200
     assert client.get("/api/cpu", headers={"Host": "other.example.test"}).status_code == 400
