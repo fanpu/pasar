@@ -37,6 +37,15 @@ Inspect it with `pasar cpu status --json`. `pasar cpu setup` can initialize a po
 the resources available to its host. All three commands accept `--directory DIR` and work
 without a daemon connection.
 
+`pasar submit --cpu --time 20m -- python build.py` runs the same kind of job in the background
+through pasard, in the current directory, and prints its id with the machine name (`mini·c3`). Its output is at
+`GET /api/cpu/jobs/{id}/logs`.
+
+When pasard is part of a cluster (`[cluster]` in its config), `pasar submit --on MACHINE` sends the
+job and a copy of the repository to another machine, and `--on any` picks one with room.
+Combine it with `--cpu` for CPU work. The job's id names the machine (`spark·12`, `mini·c3`).
+`pasar pull MACHINE·ID` copies its working directory back after it ends.
+
 ## Submitting a job
 
     pasar submit [options] -- <command...>

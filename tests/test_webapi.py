@@ -184,7 +184,7 @@ def test_cpu_api_projects_live_locks_and_ticket_order(daemon, tmp_path, monkeypa
     private = {"command": "secret command", "root": "/private/checkout/example", "token": "secret"}
     job = {"slot": None, "position": None, "limit": None, "threads": None, "queued_at": None,
            "started_at": None, "ended_at": None, "est_runtime": None, "est_kind": None,
-           "cpu_pct": None, "question": None}
+           "cpu_pct": None, "question": None, "origin": None, "logs": False}
     with ExitStack() as stack:
         holder = cpu.try_acquire(
             directory, 1, {**private, "name": "train", "run": "run-1", "project": "demo-project",
