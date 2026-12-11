@@ -6,7 +6,5 @@ import "@fontsource/nunito/900.css";
 import "./app.css";
 import { mount } from "svelte";
 import App from "./App.svelte";
-import CpuDashboard from "./CpuDashboard.svelte";
 
-const dashboard = /^\/cpu\/?$/.test(location.pathname) ? CpuDashboard : App;
-mount(dashboard, { target: document.getElementById("app")! });
+mount(App, { target: document.getElementById("app")! });

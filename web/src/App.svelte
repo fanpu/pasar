@@ -21,9 +21,22 @@
   import JobPanel from "./components/JobPanel.svelte";
   import JobForm from "./components/JobForm.svelte";
   import Peek from "./components/Peek.svelte";
-  import type { JobDetail, JobView, Snapshot } from "./lib/types";
+  import CpuQueue from "./components/CpuQueue.svelte";
+  import ModalQueue from "./components/ModalQueue.svelte";
+  import StatTile from "./components/StatTile.svelte";
+  import TileGrid from "./components/TileGrid.svelte";
+  import { getCpu, getModalQueue } from "./lib/api";
+  import { QueuePoll } from "./lib/queuepoll.svelte";
+  import type { CpuSnapshot, JobDetail, JobView, ModalQueueSnapshot, Snapshot } from "./lib/types";
 
   const live = new Live();
+  const cpu = new QueuePoll<CpuSnapshot>(getCpu);
+  const modal = new QueuePoll<ModalQueueSnapshot>(getModalQueue);
+  // A CPU-only pasard has no GPU scheduler to stream from. It says so in the CPU snapshot.
+  const gpuHost = $derived(cpu.snapshot?.gpu_dashboard ?? true);
+  $effect(() => {
+    if (!gpuHost) live.stop();
+  });
   const allJobs = new AllJobs();
   const sparks = new Sparks();
 
@@ -150,7 +163,16 @@
     }
   }
 
-  const currentMood = $derived(
+  const cpuMood = $derived.by(() => {
+    const first = cpu.snapshot?.waiters[0];
+    const holders = cpu.snapshot?.holders.length ?? 0;
+    const state: MascotState = cpu.failed ? "hmm" : first ? "waiting" : holders ? "busy" : "idle";
+    const say = cpu.snapshot ? `${holders} CPU job${holders === 1 ? "" : "s"} running` : "Connecting…";
+    const sub = first ? `next up: ${first.name || first.run || "unlabelled job"}` : "no GPU on this host";
+    return { state, say, sub, banner: null };
+  });
+
+  const currentMood = $derived(!gpuHost ? cpuMood : 
     mood({
       status: live.snapshot?.status ?? null,
       jobs: live.snapshot?.jobs ?? [],
@@ -175,8 +197,8 @@
 
   $effect(() => {
     const jobs = live.snapshot?.jobs ?? [];
-    const r = jobs.filter((j) => j.state === "running").length;
-    const q = jobs.filter((j) => j.state === "queued").length;
+    const r = jobs.filter((j) => j.state === "running").length + (cpu.snapshot?.holders.length ?? 0);
+    const q = jobs.filter((j) => j.state === "queued").length + (cpu.snapshot?.waiters.length ?? 0);
     document.title = `pasar · ${r} running, ${q} queued`;
   });
 
@@ -187,30 +209,47 @@
   onMount(() => {
     const unsubscribe = live.onSnapshot(handleSnapshot);
     live.start();
+    void cpu.refresh();
+    void modal.refresh();
     void mascot.load();
     return () => {
       unsubscribe();
       live.stop();
+      cpu.stop();
+      modal.stop();
       if (toastTimer !== null) clearTimeout(toastTimer);
     };
   });
 </script>
 
 <div class="wrap">
-  <Header mood={currentMood} image={headerImage} {bounceKey} onsubmit={openSubmit} />
-  <Banner banner={currentMood.banner} connected={live.connected} hasConnectedOnce={live.snapshot !== null} />
+  <Header mood={currentMood} image={headerImage} {bounceKey} onsubmit={gpuHost ? openSubmit : undefined} />
+  <Banner banner={currentMood.banner} connected={live.connected || !gpuHost} hasConnectedOnce={live.snapshot !== null} />
 
   {#if live.snapshot}
     <Tiles status={live.snapshot.status} jobs={live.snapshot.jobs} gpu={live.gpu} />
-    {#if live.snapshot.cloud}
-      <CloudCard
-        cloud={live.snapshot.cloud}
-        jobs={live.snapshot.jobs}
-        now={live.snapshot.status.now}
-        onopen={(id) => router.go(`/jobs/${id}`)}
-        onnotice={(message) => enqueueToast(message, "happy")}
-      />
-    {/if}
+  {:else if !gpuHost}
+    <TileGrid>
+      <StatTile label="GPU memory pool" aside="unavailable" value="–" unit="no GPU on this host">
+        <div class="small faint">This pasard serves CPU and Modal queues only. GPU jobs need an NVIDIA host.</div>
+      </StatTile>
+      <StatTile label="power" aside="GPU" faintAside value="–" />
+      <StatTile label="temperature" aside="GPU" faintAside value="–" />
+      <StatTile label="utilisation" aside="GPU" faintAside value="–" />
+    </TileGrid>
+  {/if}
+  <CpuQueue poll={cpu} part="tiles" />
+  {#if live.snapshot?.cloud}
+    <CloudCard
+      cloud={live.snapshot.cloud}
+      jobs={live.snapshot.jobs}
+      now={live.snapshot.status.now}
+      onopen={(id) => router.go(`/jobs/${id}`)}
+      onnotice={(message) => enqueueToast(message, "happy")}
+    />
+  {/if}
+  <ModalQueue poll={modal} />
+  {#if live.snapshot}
     <Timeline
       jobs={live.snapshot.jobs}
       pool={live.snapshot.status.pool}
@@ -233,6 +272,7 @@
       onfilter={setFilter}
     />
   {/if}
+  <CpuQueue poll={cpu} part="jobs" />
 
   {#if router.route.name === "job"}
     {@const jobId = router.route.id}

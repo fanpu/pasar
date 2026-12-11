@@ -147,11 +147,43 @@ export interface CpuJob {
   name: string | null;
   run: string | null;
   project: string | null;
+  /** Compute threads the command was told to use (advisory library limits), when recorded. */
+  threads: number | null;
+}
+
+export interface CpuHost {
+  cpus: number | null;
+  memory_bytes: number | null;
+  /** Whole-host CPU busy share over the last sample, 0–100. Null where it can't be read. */
+  cpu_pct: number | null;
+  reserved_cpus: number | null;
+  reserved_memory_bytes: number | null;
+  memory_per_job_bytes: number | null;
 }
 
 export interface CpuSnapshot {
   gpu_dashboard: boolean;
   capacity: { max_jobs: number; threads_per_job: number } | null;
-  holders: (CpuJob & { slot: number })[];
-  waiters: (CpuJob & { position: number; limit: number })[];
+  host: CpuHost | null;
+  holders: (CpuJob & { slot: number; started_at: number | null; cpu_pct: number | null })[];
+  waiters: (CpuJob & { position: number; limit: number; queued_at: number | null })[];
+}
+
+export interface ModalQueueJob {
+  name: string;
+  project: string | null;
+  /** Which launcher took the slot: a Pasar cloud target or a Coresearch project. */
+  source: string;
+  since: number | null;
+}
+export interface ModalAccount {
+  name: string;
+  /** Other profile or target names that resolve to the same account and share its cap. */
+  aliases: string[];
+  limit: number;
+  holders: ModalQueueJob[];
+  waiters: ModalQueueJob[];
+}
+export interface ModalQueueSnapshot {
+  accounts: ModalAccount[];
 }

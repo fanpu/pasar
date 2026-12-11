@@ -1,5 +1,5 @@
 import type {
-  CpuSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
+  CpuSnapshot, ModalQueueSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
   SparkMap, SubmitBody,
 } from "./types";
 
@@ -62,6 +62,9 @@ export function getMetrics(id: number): Promise<MetricSummary[]> {
 /** Row sparklines for many jobs at once — one request for the whole table. */
 export function getSparks(ids: number[]): Promise<SparkMap> {
   return request("GET", `/api/sparks?ids=${ids.join(",")}`);
+}
+export function getModalQueue(signal: AbortSignal): Promise<ModalQueueSnapshot> {
+  return request("GET", "/api/modal-queue", undefined, signal);
 }
 export function getCpu(signal: AbortSignal): Promise<CpuSnapshot> {
   return request("GET", "/api/cpu", undefined, signal);

@@ -4,6 +4,7 @@
   import { mascot } from "../lib/mascot.svelte";
   import { EMPTY_FILTER, effectiveSort, isActive, type Filter, type SortKey, type StateFilter } from "../lib/jobfilter";
   import FilterBar from "./FilterBar.svelte";
+  import JobsLayout from "./JobsLayout.svelte";
   import JobChip from "./JobChip.svelte";
   import JobSprite from "./JobSprite.svelte";
   import Sparkline from "./Sparkline.svelte";
@@ -381,9 +382,8 @@
       </div>
     {/if}
   {:else}
-    <table>
-      <thead>
-        <tr>
+    <JobsLayout label="Jobs">
+      {#snippet headers()}
           <th class:sorted={isSorted("id")}><button type="button" class="hcell" onclick={() => onSort("id")}>job{#if isSorted("id")}<span class="arr">{arrow()}</span>{/if}</button></th>
           <th class:sorted={isSorted("state")}><button type="button" class="hcell" onclick={() => onSort("state")}>state{#if isSorted("state")}<span class="arr">{arrow()}</span>{/if}</button></th>
           <th class:sorted={isSorted("bid")}><button type="button" class="hcell" onclick={() => onSort("bid")}>bid{#if isSorted("bid")}<span class="arr">{arrow()}</span>{/if}</button></th>
@@ -391,9 +391,8 @@
           <th class:sorted={isSorted("time")}><button type="button" class="hcell" onclick={() => onSort("time")}>time{#if isSorted("time")}<span class="arr">{arrow()}</span>{/if}</button></th>
           <th>metric</th>
           <th class:sorted={isSorted("by")}><button type="button" class="hcell" onclick={() => onSort("by")}>by{#if isSorted("by")}<span class="arr">{arrow()}</span>{/if}</button></th>
-        </tr>
-      </thead>
-      <tbody>
+      {/snippet}
+      {#snippet rows()}
         {#if active}
           {#each jobs as job (job.id)}
             {@render row(job)}
@@ -406,9 +405,8 @@
             {/each}
           {/each}
         {/if}
-      </tbody>
-    </table>
-    <div class="cards">
+      {/snippet}
+      {#snippet cards()}
       {#if active}
         {#each jobs as job (job.id)}
           {@render card(job)}
@@ -421,26 +419,20 @@
           {/each}
         {/each}
       {/if}
-    </div>
+      {/snippet}
+    </JobsLayout>
   {/if}
 </div>
 
 <style>
-  table { width: 100%; border-collapse: separate; border-spacing: 0; }
-  th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--ink-3); font-weight: 800; padding: 6px 10px; }
   th.sorted { color: var(--accent-ink); }
   .hcell { background: none; border: 0; padding: 0; margin: 0; font: inherit; text-transform: inherit; letter-spacing: inherit; color: inherit; cursor: pointer; }
   .arr { font-size: 10px; margin-left: 3px; }
-  td { padding: 10px; border-top: 1.5px solid #f7eff3; vertical-align: middle; }
   tr.row { cursor: pointer; }
   tr.row:hover td { background: #fff6f9; }
   tr.row.sel td { background: #fdf0f5; }
-  tr.group td { border: 0; padding: 12px 10px 4px; font-size: 11.5px; font-weight: 900; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.6px; cursor: default; }
   .statecell { display: inline-flex; align-items: center; gap: 5px; }
   .cloudbadge { display: inline-flex; color: var(--cloud-ic); }
-  .jid { display: flex; align-items: center; gap: 10px; }
-  .jname { font-weight: 800; }
-  .jsub { font-size: 12px; color: var(--ink-2); font-weight: 600; max-width: 320px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .jsub.fail { color: var(--fail); }
   .jtags { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0; }
   .tagpill { padding: 1px 8px; border-radius: 99px; font-size: 10.5px; font-weight: 800; line-height: 1.5; border: 0; cursor: pointer; text-decoration: underline dotted; }
@@ -457,23 +449,15 @@
   .empty img { width: 72px; height: 72px; }
   .empty p { margin: 0; }
 
-  .cards { display: none; }
   .sortsel { display: none; border: 1.5px solid var(--line-2); border-radius: 99px; padding: 5px 12px; font-size: 12px; font-weight: 800; background: var(--card); color: var(--ink); }
 
   @media (max-width: 760px) {
-    table { display: none; }
-    .cards { display: block; }
-    .card { background: var(--card); border: 1.5px solid var(--line); border-radius: 20px; padding: 12px 13px; margin-top: 8px; cursor: pointer; }
+    .card { cursor: pointer; }
     .card.sel { background: #fdf0f5; }
-    .card .top { display: flex; align-items: flex-start; gap: 9px; }
-    .card .card-body { flex: 1; min-width: 0; }
-    .card .card-head { display: flex; align-items: center; gap: 9px; }
-    .card .meta { font-size: 12.5px; color: var(--ink-2); font-weight: 700; margin: 6px 0 0; }
     .card .meta .fail { color: var(--fail); }
     .card .bar { height: 7px; border-radius: 99px; background: #f4ecf0; overflow: hidden; margin: 8px 0 0; }
     .card .bar i { display: block; height: 100%; border-radius: 99px; }
     .card .cardmetric { margin: 8px 0 0; }
-    .cards .grp { font-size: 11.5px; font-weight: 900; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.6px; margin: 14px 2px 0; }
     .sortsel { display: inline-block !important; }
   }
 </style>

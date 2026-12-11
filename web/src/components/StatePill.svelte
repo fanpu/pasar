@@ -2,10 +2,8 @@
   import { reasonLabel } from "../lib/format";
   import type { JobView } from "../lib/types";
 
-  interface Props {
-    job: JobView;
-  }
-  let { job }: Props = $props();
+  type Props = { job: JobView; state?: never } | { job?: never; state: "queued" | "running" };
+  let { job, state }: Props = $props();
 
   const ICONS: Record<JobView["state"], string> = {
     running: "●", queued: "◷", stopping: "◐", completed: "✓", failed: "✕", cancelled: "–",
@@ -13,6 +11,7 @@
   };
 
   const text = $derived.by(() => {
+    if (!job) return state;
     switch (job.state) {
       case "running":
         return "running";
@@ -34,6 +33,7 @@
         return job.state;
     }
   });
+  const kind = $derived((job?.state ?? state)!);
 </script>
 
-<span class="pill s-{job.state}"><span class="ic" aria-hidden="true">{ICONS[job.state]}</span>{text}</span>
+<span class="pill s-{kind}"><span class="ic" aria-hidden="true">{ICONS[kind]}</span>{text}</span>
