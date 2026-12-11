@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -37,9 +38,9 @@ def test_slots_count_higher_indices_and_survive_parent_release(tmp_path):
         first.release()
         second.release()
         assert _try(tmp_path) is None
-        assert cpu.status(tmp_path)["holders"] == [
-            {"slot": 1, "name": "test", "pid": os.getpid()}
-        ]
+        [holder] = cpu.status(tmp_path)["holders"]
+        assert holder == {"slot": 1, "name": "test", "pid": os.getpid(),
+                          "acquired_at": holder["acquired_at"]}
         worker.communicate(timeout=5)
     replacement = _try(tmp_path)
     assert replacement.index == 0
@@ -156,12 +157,13 @@ def test_cli_admits_in_fifo_order_among_eligible_tickets(tmp_path):
     assert cpu.status(tmp_path)["holders"] == cpu.status(tmp_path)["waiters"] == []
 
 
-def test_dead_ticket_is_ignored_and_does_not_block_waiters(tmp_path):
+@pytest.mark.parametrize("signum", [signal.SIGKILL, signal.SIGTERM])
+def test_dead_ticket_is_ignored_and_does_not_block_waiters(tmp_path, signum):
     with ExitStack() as procs:
         one = _start(procs, tmp_path, "one", 1, lambda s: _labels(s, "holders") == ["one"])
         two = _start(procs, tmp_path, "two", 1, lambda s: _labels(s, "waiters") == ["two"])
         dead_ticket = next((tmp_path / "waiting").glob("*.json"))
-        two.kill()
+        two.send_signal(signum)
         two.communicate(timeout=5)
         assert cpu.status(tmp_path)["waiters"] == []
         three = _start(procs, tmp_path, "three", 1, lambda s: _labels(s, "waiters") == ["three"])
@@ -198,19 +200,23 @@ def test_invalid_capacity_blocks_admission(tmp_path, payload):
         _try(tmp_path)
 
 
-def test_run_applies_thread_defaults_and_preserves_smaller_settings(tmp_path, monkeypatch):
+def test_run_applies_thread_defaults_and_labels_the_lease(tmp_path, monkeypatch):
     (tmp_path / "capacity.json").write_text('{"max_jobs": 2, "threads_per_job": 3}')
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     monkeypatch.setenv("OPENBLAS_NUM_THREADS", "20")
-    program = ("import os; print(os.environ['OMP_NUM_THREADS'], "
-               "os.environ['OPENBLAS_NUM_THREADS'], os.environ['MKL_NUM_THREADS'])")
-    command = [sys.executable, "-c", program]
+    program = ("import os, sys; print(os.environ['OMP_NUM_THREADS'], "
+               "os.environ['OPENBLAS_NUM_THREADS'], os.environ['MKL_NUM_THREADS']); "
+               "print(open(sys.argv[1]).read())")
+    command = [sys.executable, "-c", program, str(tmp_path / "slot-0.lock")]
     result = subprocess.run(
         [sys.executable, "-c", "from pasar.cli import main; raise SystemExit(main())",
-         "cpu", "run", "--directory", str(tmp_path), "--", *command],
+         "cpu", "run", "--directory", str(tmp_path), "--time", "1h30m", "--", *command],
         capture_output=True, text=True, timeout=8, check=True,
     )
-    assert result.stdout == "1 3 3\n"
+    env, label = result.stdout.split("\n", 1)
+    assert env == "1 3 3"
+    assert json.loads(label)["est_runtime"] == 5400
+    assert json.loads(label)["threads"] == 3
 
 
 def test_cli_reports_invalid_launch_without_holding_a_slot(tmp_path, capsys):
