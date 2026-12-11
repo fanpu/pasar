@@ -44,7 +44,8 @@ name = "mini"                      # this machine's name in the cluster
 peers = { spark = "https://spark.example.ts.net:8451" }
 ```
 
-A machine with no `[cluster]` table is a cluster of one and behaves exactly as before. Peers are
+`name` defaults to the machine's short hostname, lowercased, and each peer is an `http://` or
+`https://` base URL. A machine with no `[cluster]` table is a cluster of one and behaves exactly as before. Peers are
 named in both directions, so adding a third machine means one line in each existing config and a
 full list in the new one.
 
@@ -74,8 +75,8 @@ job's does. Pasar bundles the git-tracked files of the working directory, as it 
 unpacks it into its own work directory and queues the job there like any local job. Results stay
 on that machine until `pasar pull spark·12` copies the job's output directory back.
 
-`--on` already names cloud targets. Machine names and cloud target names share one namespace, and
-the config rejects a clash.
+`--on` already names cloud targets and groups. Machine names share that namespace, and the config
+rejects a clash.
 
 `pasar submit --on any` lets Pasar choose. It asks every reachable machine where the job would
 start soonest, given its memory request or CPU need and each queue's projection, and submits there.
