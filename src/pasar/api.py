@@ -531,6 +531,24 @@ def _modal_identity(row: dict) -> dict:
             "since": since if isinstance(since, int | float) and not isinstance(since, bool) else None}
 
 
+def _wait_reasons(held: int, slots: int, limits: list[int]) -> list[str]:
+    """Why each waiter, in admission order, has not started. A waiter whose own limit is at or
+    below the held count is skipped, and the first other one is next. Pasar sees only the
+    queue, so a next waiter with a slot free is being held back by its own launcher."""
+    limits = [min(limit, slots) for limit in limits]
+    eligible = [i for i, limit in enumerate(limits) if held < limit]
+    reasons = []
+    for i, limit in enumerate(limits):
+        if held >= limit:
+            reasons.append(f"no slot free, {held}/{slots} running" if limit == slots
+                           else f"waits for fewer than {limit} running")
+        elif i == eligible[0]:
+            reasons.append(f"next · {slots - held} free, its launcher has not taken one")
+        else:
+            reasons.append(f"behind #{eligible[0] + 1}")
+    return reasons
+
+
 def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, gpu_dashboard: bool,
                           recorder: CpuRecorder | None, cluster: Cluster | None = None,
                           snapshot=None, submit_gpu=None):
@@ -557,12 +575,23 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
 
     def _cpu_jobs() -> list[dict]:
         started = {r["cpu_id"]: r for r in remote.records() if r.get("kind") == "cpu"}
+        rows = recorder.jobs()
+        capacity = cpu.read_capacity(recorder.directory)
+        queued = sorted((j for j in rows if j["state"] == "queued"), key=lambda j: j["position"] or 0)
+        if capacity:
+            held = sum(j["state"] == "running" for j in rows)
+            limits = [j["limit"] or capacity.max_jobs for j in queued]
+            blocked = dict(zip((j["id"] for j in queued),
+                               _wait_reasons(held, capacity.max_jobs, limits)))
+        else:
+            blocked = {}
         jobs = []
-        for job in recorder.jobs():
+        for job in rows:
             record = started.get(job["id"])
             # `origin`: the machine a job was sent from. `logs`: GET .../logs has its output.
             jobs.append({**job, "origin": (record or {}).get("origin") or None,
-                         "logs": bool(record and Path(record["log"]).exists())})
+                         "logs": bool(record and Path(record["log"]).exists()),
+                         "blocked": blocked.get(job["id"])})
         return jobs
 
     def _start_cpu(*, ref: str, run_dir: Path, cwd: Path, argv: list[str], time_, name: str,
@@ -736,16 +765,27 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
     @app.get("/api/modal-queue")
     def modal_queue():
         """Each Modal account's shared running-job cap: who holds a lease and who waits."""
-        rows = []
-        try:
-            for account in modal_accounts.accounts():
-                snapshot = modal_accounts.status(modal_accounts.state_directory() / account.key)
-                rows.append({
-                    "name": account.profiles[0], "aliases": account.profiles[1:],
-                    "limit": modal_accounts.LIMIT,
+        limit = modal_accounts.LIMIT
+
+        def account_row(key: str, name: str, aliases: list[str]) -> dict:
+            snapshot = modal_accounts.status(modal_accounts.state_directory() / key)
+            waiters = [_modal_identity(row) for row in snapshot["waiters"]]
+            reasons = _wait_reasons(len(snapshot["holders"]), limit, [limit] * len(waiters))
+            return {"name": name, "aliases": aliases, "limit": limit,
                     "holders": [_modal_identity(row) for row in snapshot["holders"]],
-                    "waiters": [_modal_identity(row) for row in snapshot["waiters"]],
-                })
+                    "waiters": [{**w, "blocked": r} for w, r in zip(waiters, reasons)]}
+
+        try:
+            known = modal_accounts.accounts()
+            rows = [account_row(a.key, a.profiles[0], a.profiles[1:]) for a in known]
+            # Queues for an account no longer in ~/.modal.toml, or written by an older launcher.
+            keys = {a.key for a in known}
+            state = modal_accounts.state_directory()
+            for path in sorted(state.iterdir()) if state.is_dir() else []:
+                if path.is_dir() and path.name not in keys:
+                    other = account_row(path.name, f"unknown account {path.name[:6]}", [])
+                    if other["holders"] or other["waiters"]:
+                        rows.append(other)
         except (OSError, ValueError):
             raise HTTPException(503, "Cannot read the Modal queue") from None
         return {"accounts": rows}

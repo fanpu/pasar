@@ -21,7 +21,8 @@ export function isCpuJob(job: Pick<JobView, "id">): boolean {
 
 /** Projected starts for queued jobs, first in first out: each takes the slot that frees up
  * first. A running or queued job with no estimate holds its slot for an unknown time, so once
- * every slot is in that state, later jobs get no projection. Per-ticket limits are ignored. */
+ * every slot is in that state, later jobs get no projection. A ticket whose own limit is at or
+ * below the running count now is skipped; limits are not rechecked as later slots free up. */
 function project(snap: CpuSnapshot, now: number): Map<number, { slot: number; start: number; end: number | null }> {
   const slots = snap.capacity?.max_jobs ?? 0;
   const free = Array.from({ length: slots }, () => now);
@@ -29,9 +30,11 @@ function project(snap: CpuSnapshot, now: number): Map<number, { slot: number; st
     if (r.state !== "running" || r.slot === null || r.slot >= slots) continue;
     free[r.slot] = r.est_runtime === null ? Infinity : Math.max(now, (r.started_at ?? now) + r.est_runtime);
   }
+  const held = snap.jobs.filter((r) => r.state === "running").length;
   const out = new Map<number, { slot: number; start: number; end: number | null }>();
   const queued = snap.jobs.filter((r) => r.state === "queued").sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
   for (const r of queued) {
+    if (r.limit !== null && r.limit <= held) continue;
     let slot = 0;
     for (let i = 1; i < free.length; i++) if (free[i] < free[slot]) slot = i;
     if (free.length === 0 || free[slot] === Infinity) break;
@@ -71,6 +74,7 @@ export function cpuJobs(snap: CpuSnapshot | null, now: number): JobView[] {
       cpu: {
         slot: r.slot ?? p?.slot ?? null, position: r.position, threads: r.threads, cpu_pct: r.cpu_pct,
         est_kind: r.est_runtime === null ? null : r.est_kind, starts: p?.start ?? null,
+        blocked: r.blocked ?? null,
       },
     };
   });

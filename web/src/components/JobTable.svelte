@@ -219,12 +219,15 @@
   }
 
   function queuedStart(job: JobView): string {
-    if (job.cpu) return job.cpu.starts !== null ? `starts ~${hm(job.cpu.starts)}` : `#${job.cpu.position} in line`;
+    if (job.cpu) return job.cpu.blocked ?? (job.cpu.starts !== null ? `starts ~${hm(job.cpu.starts)}` : `#${job.cpu.position} in line`);
     return job.projected.length > 0 ? `starts ~${hm(job.projected[0][0])}` : "waiting";
   }
 
   function queuedSub(job: JobView): string {
-    if (job.cpu) return job.est_runtime > 0 ? `${job.cpu.est_kind === "timeout" ? "up to" : "est."} ${dur(job.est_runtime)}` : "no estimate";
+    if (job.cpu) {
+      const starts = job.cpu.blocked && job.cpu.starts !== null ? `starts ~${hm(job.cpu.starts)} · ` : "";
+      return starts + (job.est_runtime > 0 ? `${job.cpu.est_kind === "timeout" ? "up to" : "est."} ${dur(job.est_runtime)}` : "no estimate");
+    }
     return `est. ${dur(job.est_runtime)}${job.run_time > 0 ? ` · ran ${dur(job.run_time)}` : ""}`;
   }
 
@@ -235,7 +238,7 @@
 
   function cardMeta(job: JobView): string {
     if (job.cpu) {
-      if (!isLive(job) && job.cpu.starts === null) return `CPU ${cpuUse(job)}`;
+      if (!isLive(job) && job.cpu.starts === null && !job.cpu.blocked) return `CPU ${cpuUse(job)}`;
       const time = isLive(job) ? `${dur(job.run_time)} ${expectedText(job)}`.trim() : queuedStart(job);
       return `${time} · CPU ${cpuUse(job)}`;
     }

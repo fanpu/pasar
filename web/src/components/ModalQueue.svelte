@@ -11,7 +11,17 @@
   const idle = $derived(accounts.filter((a) => !a.holders.length && !a.waiters.length));
   const now = $derived((poll.updated?.getTime() ?? Date.now()) / 1000);
 
-  type Row = ModalAccount["holders"][number] & { state: "running" | "queued"; place: string };
+  type Row = ModalAccount["holders"][number] & { state: "running" | "queued"; place: string; why?: string };
+
+  // Each machine's queue has its own head, whose reason explains the rows behind it.
+  function waiting(account: ModalAccount): Row[] {
+    const heads = new Set<string | undefined>();
+    return account.waiters.map((job, n) => {
+      const head = !heads.has(job.machine);
+      heads.add(job.machine);
+      return { ...job, state: "queued" as const, place: `#${n + 1}`, why: head ? job.blocked : undefined };
+    });
+  }
 </script>
 
 {#snippet list(rows: Row[])}
@@ -22,6 +32,7 @@
         {#if job.place}<span class="small faint">{job.place}</span>{/if}
         {#if job.machine}<span class="mtag">{job.machine}</span>{/if}
         <span class="jname">{job.name}</span>
+        {#if job.why}<span class="small warn">{job.why}</span>{/if}
         <span class="small dim ctx">{[job.project, job.source].filter(Boolean).join(" · ")}</span>
         <span class="spacer"></span>
         {#if job.since !== null}
@@ -54,7 +65,7 @@
           {/each}
         </div>
         {#if account.waiters.length}
-          {@render list(account.waiters.map((job, n) => ({ ...job, state: "queued" as const, place: `#${n + 1}` })))}
+          {@render list(waiting(account))}
         {/if}
         {#if account.holders.length}
           <details>

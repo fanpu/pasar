@@ -656,3 +656,14 @@ def test_snapshot_building_calls_the_provider_at_most_once_for_rates(client, clo
     stream_snapshot(client)
     stream_snapshot(client)  # same clock reading: the cached rates must cover both
     assert cloud_provider.rates_calls <= 1
+
+
+@pytest.mark.parametrize("held, slots, limits, expected", [
+    (2, 2, [2, 2], ["no slot free, 2/2 running"] * 2),
+    # A ticket that runs only on an empty pool is skipped, so the one behind it is next.
+    (1, 2, [1, 2, 2], ["waits for fewer than 1 running",
+                       "next · 1 free, its launcher has not taken one", "behind #2"]),
+    (0, 2, [5], ["next · 2 free, its launcher has not taken one"]),
+])
+def test_wait_reasons(held, slots, limits, expected):
+    assert api._wait_reasons(held, slots, limits) == expected

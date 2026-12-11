@@ -74,6 +74,7 @@ export interface CpuSlotJob {
   est_kind: "estimate" | "timeout" | null;
   /** Projected start for a queued job, in FIFO order; null when an earlier job has no end. */
   starts: number | null;
+  blocked: string | null;
 }
 
 export interface AttemptView {
@@ -194,6 +195,8 @@ export interface CpuJobRow {
   est_runtime: number | null;
   est_kind: "estimate" | "timeout" | null;
   cpu_pct: number | null;
+  /** Why a queued job has not started, read from the queue alone; null otherwise. */
+  blocked?: string | null;
 }
 
 export interface CpuSnapshot {
@@ -211,6 +214,8 @@ export interface ModalQueueJob {
   /** Which launcher took the slot: a Pasar cloud target or a Coresearch project. */
   source: string;
   since: number | null;
+  /** Waiters only: why it has not started, read from the account's queue alone. */
+  blocked?: string;
 }
 export interface ModalAccount {
   name: string;

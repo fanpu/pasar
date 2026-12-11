@@ -71,8 +71,9 @@ def test_eleven_launches_on_two_aliases_run_ten_and_the_eleventh_waits(make, rep
     account = next(a for a in queue if a["name"] == "p1")
     assert account["aliases"] == ["p2"] and account["limit"] == 10
     assert len(account["holders"]) == 10 and len(account["waiters"]) == 1
-    assert set(account["waiters"][0]) == {"name", "project", "source", "since"}
+    assert set(account["waiters"][0]) == {"name", "project", "source", "since", "blocked"}
     assert account["waiters"][0]["source"] in ("pasar:a", "pasar:b")
+    assert account["waiters"][0]["blocked"] == "no slot free, 10/10 running"
 
     done = ids[0]
     providers[daemon.job(done).spec.target].finish(handle_of(daemon, done), 0)
@@ -115,3 +116,17 @@ def test_the_account_key_never_contains_the_token(tmp_path):
             assert not path.is_file() or TOKEN_ID not in path.read_text()
     finally:
         lease.release()
+
+
+def test_a_queue_for_an_account_missing_from_modal_toml_is_still_shown(tmp_path):
+    directory = modal_accounts.state_directory() / ("ab" * 8)
+    ticket = modal_accounts.ticket(directory, {"name": "R-1", "project": "demo", "source": "old"})
+    try:
+        queue = TestClient(create_cpu_app(Config(), allowed_hosts=["testserver"])).get(
+            "/api/modal-queue").json()["accounts"]
+    finally:
+        ticket.release()
+    [unknown] = [a for a in queue if a["name"] == "unknown account ababab"]
+    assert unknown["holders"] == []
+    assert [(w["name"], w["blocked"]) for w in unknown["waiters"]] == [
+        ("R-1", "next · 10 free, its launcher has not taken one")]
