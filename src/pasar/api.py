@@ -529,6 +529,14 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
                 recorder.sample()
         except (OSError, ValueError):
             raise HTTPException(503, "Cannot read the CPU queue") from None
+        return {
+            "gpu_dashboard": gpu_dashboard,
+            "capacity": asdict(capacity) if capacity else None,
+            "host": recorder.host(),
+            "jobs": _cpu_jobs(),
+        }
+
+    def _cpu_jobs() -> list[dict]:
         started = {r["cpu_id"]: r for r in remote.records() if r.get("kind") == "cpu"}
         jobs = []
         for job in recorder.jobs():
@@ -536,12 +544,7 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
             # `origin`: the machine a job was sent from. `logs`: GET .../logs has its output.
             jobs.append({**job, "origin": (record or {}).get("origin") or None,
                          "logs": bool(record and Path(record["log"]).exists())})
-        return {
-            "gpu_dashboard": gpu_dashboard,
-            "capacity": asdict(capacity) if capacity else None,
-            "host": recorder.host(),
-            "jobs": jobs,
-        }
+        return jobs
 
     def _start_cpu(*, ref: str, run_dir: Path, cwd: Path, argv: list[str], time_, name: str,
                    origin: str, workdir: Path | None) -> dict:
@@ -557,16 +560,14 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
                   "log": str(run_dir / remote.LOG_NAME), "cpu_id": None,
                   "created_at": time.time()}
         remote.save(record)
-        found = remote.wait_for_cpu_id(recorder, proc)
+        label = {"name": name, "run": name, "project": "Pasar", "est_runtime": seconds}
+        found = remote.wait_for_cpu_id(recorder, proc, label)
         if found is None:
-            if proc.poll() is not None:
-                raise HTTPException(422, "the CPU job ended before it queued:\n"
-                                         + remote.log_tail(record))
             raise HTTPException(504, f"the CPU job did not queue within "
                                      f"{remote.CPU_ID_WAIT_S:g} s; its log is {record['log']}")
         record["cpu_id"] = found["id"]
         remote.save(record)
-        job = next(j for j in recorder.jobs() if j["id"] == found["id"])
+        job = next(j for j in _cpu_jobs() if j["id"] == found["id"])
         return {"machine": cluster.name, "kind": "cpu", "id": found["id"], "ref": ref, "job": job}
 
     @app.post("/api/cpu/jobs", status_code=201)
@@ -676,7 +677,7 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         record = remote.find("cpu", job_id)
         remote.signal_cpu_job(job["pid"], spawned=bool(record and record.get("pid") == job["pid"]))
         recorder.sample()
-        return next(j for j in recorder.jobs() if j["id"] == job_id)
+        return next(j for j in _cpu_jobs() if j["id"] == job_id)
 
     def _cpu_record(job_id: int) -> dict:
         record = remote.find("cpu", job_id)

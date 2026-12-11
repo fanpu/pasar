@@ -41,7 +41,7 @@ def new_ref() -> str:
     return uuid.uuid4().hex[:12]
 
 
-def extract(tar_path: Path, dest: Path, max_bytes: int = BUNDLE_MAX) -> None:
+def extract(tar_path: Path, dest: Path, max_bytes: int | None = BUNDLE_MAX) -> None:
     """Unpack `tar_path` into `dest`, refusing anything that would land outside it: absolute
     names, `..`, links that leave `dest`, and device files (tarfile's "data" filter), as well
     as more than `max_bytes` of file content."""
@@ -54,7 +54,7 @@ def extract(tar_path: Path, dest: Path, max_bytes: int = BUNDLE_MAX) -> None:
                 if m.name.startswith("/") or ".." in Path(m.name).parts:
                     raise BundleRejected(f"bundle member {m.name!r} points outside it")
             total = sum(m.size for m in members if m.isfile())
-            if total > max_bytes:
+            if max_bytes is not None and total > max_bytes:
                 raise BundleRejected(f"bundle holds {total // (1 << 20)} MiB of files, over the "
                                      f"{max_bytes // (1 << 20)} MiB limit")
             tar.extractall(dest, members=members, filter="data")
@@ -138,25 +138,22 @@ def spawn_cpu(*, ref: str, run_dir: Path, cwd: Path, argv: list[str], name: str,
     return proc
 
 
-def wait_for_cpu_id(recorder, proc: subprocess.Popen, timeout: float = CPU_ID_WAIT_S):
-    """The recorder's job for `proc`, once its ticket or lease shows up. None if the process
-    ended without one, or did not queue within `timeout`."""
-    deadline = time.monotonic() + timeout
+def wait_for_cpu_id(recorder, proc: subprocess.Popen, label: dict,
+                    timeout: float = CPU_ID_WAIT_S) -> dict | None:
+    """The recorder's job for `proc`, once its ticket or lease shows up. A job that ends before
+    a sample sees it is recorded as ended. None if it has not queued within `timeout`."""
+    started_at, deadline = time.time(), time.monotonic() + timeout
     while True:
+        ended = proc.poll() is not None
         recorder.sample()
         record = recorder.record_for_pid(proc.pid)
         if record is not None:
             return record
-        if proc.poll() is not None or time.monotonic() >= deadline:
+        if ended:
+            return recorder.add_ended({**label, "pid": proc.pid}, started_at, time.time())
+        if time.monotonic() >= deadline:
             return None
         time.sleep(0.1)
-
-
-def log_tail(record: dict, limit: int = 2000) -> str:
-    try:
-        return Path(record["log"]).read_text(errors="replace")[-limit:]
-    except (OSError, KeyError, TypeError):
-        return ""
 
 
 def signal_cpu_job(pid: int, spawned: bool) -> None:

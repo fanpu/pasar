@@ -250,6 +250,15 @@ class CpuRecorder:
         with self._lock:
             return next((dict(r) for r in self._jobs if r["id"] == job_id), None)
 
+    def add_ended(self, label: dict, started_at: float, ended_at: float) -> dict:
+        """Record a job that came and went between two samples, so it still gets an id."""
+        with self._lock:
+            record = self._new(f"exited:{label.get('pid')}:{started_at}", "ended")
+            self._update(record, label)
+            record.update(queued_at=started_at, started_at=started_at, ended_at=ended_at)
+            self._save()
+            return dict(record)
+
     def record_for_pid(self, pid: int) -> dict | None:
         with self._lock:
             return next((dict(r) for r in reversed(self._jobs) if r.get("pid") == pid), None)
