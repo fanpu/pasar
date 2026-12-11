@@ -48,6 +48,14 @@ and Node 20+ (only needed once, to build the web UI).
     pasar cancel 42
     pasar wait 42 && echo done
 
+With several machines in a [cluster](docs/cluster.md), a job can be sent to another one. Its
+repository is bundled and sent along, and `pasar pull` brings back the job's directory:
+
+    pasar submit --on spark --time 2h -- .venv/bin/python train.py    # prints spark·12
+    pasar submit --on any --time 2h -- .venv/bin/python train.py      # where it starts soonest
+    pasar submit --cpu --on mini --time 20m -- python sweep.py        # a background CPU job
+    pasar pull spark·12                                               # into ./pasar-pulls/spark-12/
+
 See [docs/jobs.md](docs/jobs.md) for writing jobs that checkpoint and resume, and
 [docs/design.md](docs/design.md) for how scheduling works.
 
