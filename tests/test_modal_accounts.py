@@ -71,7 +71,7 @@ def test_eleven_launches_on_two_aliases_run_ten_and_the_eleventh_waits(make, rep
     account = next(a for a in queue if a["name"] == "p1")
     assert account["aliases"] == ["p2"] and account["limit"] == 10
     assert len(account["holders"]) == 10 and len(account["waiters"]) == 1
-    assert set(account["waiters"][0]) == {"name", "project", "source", "since", "bid", "blocked"}
+    assert set(account["waiters"][0]) == {"name", "run", "note", "project", "source", "since", "bid", "blocked"}
     assert account["waiters"][0]["source"] in ("pasar:a", "pasar:b")
     assert account["waiters"][0]["blocked"] == "no slot free, 10/10 running"
 
@@ -130,3 +130,23 @@ def test_a_queue_for_an_account_missing_from_modal_toml_is_still_shown(tmp_path)
     assert unknown["holders"] == []
     assert [(w["name"], w["blocked"]) for w in unknown["waiters"]] == [
         ("R-1", "next · 10 free, its launcher has not taken one")]
+
+
+def test_display_labels_rename_queue_rows_without_touching_tickets(tmp_path, monkeypatch):
+    labels = tmp_path / "labels.json"
+    labels.write_text('{"version": 1, "labels": {"demo": {"R-1": {"name": "lr sweep s1", "note": "Q-1 Warmup"},'
+                      ' "R-2": {"name": 5}}, "other": []}}')
+    monkeypatch.setenv("PASAR_JOB_LABELS_FILE", str(labels))
+    directory = modal_accounts.directory("p1")
+    tickets = [modal_accounts.ticket(directory, {"run": run, "project": "demo", "source": "x"})
+               for run in ("R-1", "R-2")]
+    names = [t.path.name for t in tickets]
+    try:
+        account = next(a for a in TestClient(create_cpu_app(Config(), allowed_hosts=["testserver"])).get(
+            "/api/modal-queue").json()["accounts"] if a["name"] == "p1")
+        assert [(w["name"], w["run"], w["note"]) for w in account["waiters"]] == [
+            ("lr sweep s1", "R-1", "Q-1 Warmup"), ("R-2", "R-2", None)]
+        assert sorted(p.name for p in (directory / "waiting").iterdir()) == sorted(names)
+    finally:
+        for ticket in tickets:
+            ticket.release()

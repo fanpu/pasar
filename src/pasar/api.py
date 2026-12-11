@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import math
 import shlex
 import shutil
@@ -521,12 +522,55 @@ def create_cpu_app(cfg: Config, *, allowed_hosts: list[str] | None = None,
     return app
 
 
+def _read_job_labels(path: Path) -> dict[tuple[str, str], dict]:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("labels"), dict):
+        return {}
+    out = {}
+    for project, runs in data["labels"].items():
+        for run, entry in runs.items() if isinstance(runs, dict) else ():
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name.strip() or len(name) > 200:
+                continue
+            note = entry.get("note")
+            out[project, run] = {"name": name, "note": note if isinstance(note, str) and len(note) <= 300 else None}
+    return out
+
+
+class _JobLabels:
+    """Display names for (project, run) from PASAR_JOB_LABELS_FILE, written by a job's client.
+    Read again when the file changes. They change only what the dashboard shows."""
+
+    def __init__(self):
+        self._key, self._labels = None, {}
+
+    def get(self, project: str | None, run: str | None) -> dict | None:
+        path = os.environ.get("PASAR_JOB_LABELS_FILE")
+        if not path or project is None or run is None:
+            return None
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        if (key := (path, stat.st_mtime_ns, stat.st_size)) != self._key:
+            self._key, self._labels = key, _read_job_labels(Path(path))
+        return self._labels.get((project, run))
+
+
+_job_labels = _JobLabels()
+
+
 def _modal_identity(row: dict) -> dict:
     # Only these fields leave the host's lock files; the rest of a label is its client's own.
     labels = _cpu_identity(row)
     source = row.get("source") or row.get("client") or labels["project"]
     since = row.get("since")
-    return {"name": labels["name"] or labels["run"], "project": labels["project"],
+    shown = _job_labels.get(labels["project"], labels["run"]) or {}
+    return {"name": shown.get("name") or labels["name"] or labels["run"], "run": labels["run"],
+            "note": shown.get("note"), "project": labels["project"],
             "source": source if isinstance(source, str) else None,
             "since": since if isinstance(since, int | float) and not isinstance(since, bool) else None}
 
@@ -588,6 +632,8 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         jobs = []
         for job in rows:
             record = started.get(job["id"])
+            if shown := _job_labels.get(job["project"], job["run"]):
+                job = {**job, "name": shown["name"], "question": shown["note"] or job["question"]}
             # `origin`: the machine a job was sent from. `logs`: GET .../logs has its output.
             jobs.append({**job, "origin": (record or {}).get("origin") or None,
                          "logs": bool(record and Path(record["log"]).exists()),

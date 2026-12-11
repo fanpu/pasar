@@ -219,6 +219,9 @@ export interface ModalQueueJob {
   /** Waiters only: why it has not started, read from the account's queue alone. */
   blocked?: string;
   bid?: number;
+  /** The run id, kept as secondary text when `name` is a display label. */
+  run?: string | null;
+  note?: string | null;
 }
 export interface ModalAccount {
   name: string;

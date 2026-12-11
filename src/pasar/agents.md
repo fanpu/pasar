@@ -53,6 +53,12 @@ first, then in arrival order. A ticket without a bid counts as 1000. A ticket's 
 running job and never lift a ticket's own limit or the pool's. `--project` matches the
 ticket's project exactly, and `--run` refuses a run id waiting in more than one project.
 
+To show readable names for queued and running CPU and Modal rows, point pasard's
+`PASAR_JOB_LABELS_FILE` at JSON shaped like
+`{"version": 1, "labels": {"PROJECT": {"RUN": {"name": "...", "note": "..."}}}}`. The dashboard
+shows `name` in place of the run id and keeps the run id beside it. Queues and tickets are
+unchanged, and malformed entries are ignored.
+
 ## Submitting a job
 
     pasar submit [options] -- <command...>
