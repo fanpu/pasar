@@ -174,35 +174,41 @@ def test_cpu_api_projects_live_locks_and_ticket_order(daemon, tmp_path, monkeypa
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     app = create_app(daemon) if gpu_dashboard else create_cpu_app(daemon.cfg)
     client = TestClient(app, base_url="http://localhost")
-    empty = {"gpu_dashboard": gpu_dashboard, "capacity": None, "holders": [], "waiters": []}
-    assert client.get("/api/cpu").json() == empty
+    empty = client.get("/api/cpu").json()
+    assert (empty["gpu_dashboard"], empty["capacity"], empty["jobs"]) == (gpu_dashboard, None, [])
+    assert empty["host"].keys() == {"cpus", "memory_bytes", "cpu_pct", "reserved_cpus",
+                                    "reserved_memory_bytes", "memory_per_job_bytes"}
     directory = cpu.default_directory()
     assert not directory.exists()
 
     private = {"command": "secret command", "root": "/private/checkout/example", "token": "secret"}
+    job = {"slot": None, "position": None, "limit": None, "threads": None, "queued_at": None,
+           "started_at": None, "ended_at": None, "est_runtime": None, "est_kind": None,
+           "cpu_pct": None}
     with ExitStack() as stack:
         holder = cpu.try_acquire(
-            directory, 1, {**private, "name": "train", "run": "run-1", "project": "A project"},
+            directory, 1, {**private, "name": "train", "run": "run-1", "project": "demo-project",
+                           "threads": 4, "est_runtime": 600, "timeout_s": 900},
             waiter_path=None, first_eligible=lambda held: None,
         )
         stack.callback(holder.release)
         (directory / "capacity.json").write_text('{"max_jobs": 1, "threads_per_job": 4}')
-        for label in ({**private, "run": "run-2"}, {**private, "name": {"bad": "shape"}}):
-            ticket = cpu._Ticket(directory, 1, label)
-            stack.callback(ticket.release)
-        assert client.get("/api/cpu").json() == {
-            "gpu_dashboard": gpu_dashboard, "capacity": {"max_jobs": 1, "threads_per_job": 4},
-            "holders": [{"slot": 0, "name": "train", "run": "run-1", "project": "A project"}],
-            "waiters": [
-                {"position": 1, "limit": 1, "name": None, "run": "run-2", "project": "example"},
-                {"position": 2, "limit": 1, "name": None, "run": None, "project": None},
-            ],
-        }
+        ticket = cpu._Ticket(directory, 1, {**private, "run": "run-2", "timeout_s": 900})
+        stack.callback(ticket.release)
+        holder_row, = cpu.status(directory)["holders"]
+        ticket_row, = cpu.status(directory)["waiters"]
+        body = client.get("/api/cpu").json()
+        assert body["capacity"] == {"max_jobs": 1, "threads_per_job": 4}
+        assert body["jobs"] == [
+            {**job, "id": 1, "name": "train", "run": "run-1", "project": "demo-project",
+             "state": "running", "slot": 0, "threads": 4,
+             "started_at": holder_row["acquired_at"], "est_runtime": 600, "est_kind": "estimate"},
+            {**job, "id": 2, "name": None, "run": "run-2", "project": "example",
+             "state": "queued", "position": 1, "limit": 1, "queued_at": ticket_row["queued_at"],
+             "est_runtime": 900, "est_kind": "timeout"},
+        ]
         ticket.release()
-        assert len(client.get("/api/cpu").json()["waiters"]) == 1
-    assert client.get("/api/cpu").json() == {
-        **empty, "capacity": {"max_jobs": 1, "threads_per_job": 4},
-    }
+        assert [j["state"] for j in client.get("/api/cpu").json()["jobs"]] == ["running", "ended"]
     (directory / "capacity.json").write_text("broken")
     response = client.get("/api/cpu")
     assert response.status_code == 503 and str(directory) not in response.text
@@ -212,9 +218,9 @@ def test_cpu_only_dashboard_and_host_restrictions(daemon, tmp_path):
     daemon.cfg.allowed_hosts = ["pasar.example.test"]
     client = TestClient(create_cpu_app(daemon.cfg, webui_dir=make_webui(tmp_path)),
                         base_url="http://pasar.example.test")
-    assert client.get("/", follow_redirects=False).headers["location"] == "/cpu"
+    assert client.get("/").text == "<!doctype html><title>pasar</title>"
     for path in ("/cpu", "/cpu/"):
-        assert client.get(path).text == "<!doctype html><title>pasar</title>"
+        assert client.get(path, follow_redirects=False).headers["location"] == "/"
     assert client.get("/assets/app-abc123.js").text == "console.log(1)"
     assert client.get("/mascot/builtin/idle.png").status_code == 200
     assert client.get("/api/cpu", headers={"Host": "other.example.test"}).status_code == 400

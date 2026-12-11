@@ -16,6 +16,15 @@ from pasar.admission import allocation_lock
 from pasar.cpu import MAX_SLOTS, Capacity, read_capacity, validate_limit
 
 GIB = 1024**3
+MEMORY_PER_JOB = 8 * GIB
+
+
+def reserved_cpus(cpus: int) -> int:
+    return max(1, (cpus + 3) // 4)
+
+
+def reserved_memory(memory: int) -> int:
+    return max(2 * GIB, memory // 4)
 
 
 def _read(path: Path) -> str:
@@ -127,10 +136,10 @@ def detect_resources() -> tuple[int | None, int | None]:
 def recommend(cpus: int | None, memory: int | None) -> tuple[Capacity, str]:
     if not cpus or not memory:
         return Capacity(1, 1), "CPU count or memory limit unavailable; using one job and one thread."
-    usable_cpus = max(1, cpus - max(1, (cpus + 3) // 4))
-    usable_memory = max(0, memory - max(2 * GIB, memory // 4))
-    threads = 2 if usable_cpus >= 4 and usable_memory >= 8 * GIB else 1
-    jobs = max(1, min(MAX_SLOTS, usable_cpus // threads, usable_memory // (8 * GIB)))
+    usable_cpus = max(1, cpus - reserved_cpus(cpus))
+    usable_memory = max(0, memory - reserved_memory(memory))
+    threads = 2 if usable_cpus >= 4 and usable_memory >= MEMORY_PER_JOB else 1
+    jobs = max(1, min(MAX_SLOTS, usable_cpus // threads, usable_memory // MEMORY_PER_JOB))
     rationale = (f"Detected {cpus} available CPU(s) and {memory / GIB:.1f} GiB of memory. "
                  f"After host headroom, budgeted {usable_cpus} CPU(s) and "
                  f"{usable_memory / GIB:.1f} GiB, at 8 GiB per job with a one-job minimum.")
