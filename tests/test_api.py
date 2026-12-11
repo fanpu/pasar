@@ -192,6 +192,21 @@ def test_disallowed_host_header_is_rejected(daemon):
     assert r.status_code == 400
 
 
+@pytest.mark.parametrize("headers, status", [
+    ({"Sec-Fetch-Site": "cross-site"}, 403),
+    ({"Sec-Fetch-Site": "same-site"}, 403),
+    ({"Origin": "https://evil.example.com"}, 403),
+    ({"Sec-Fetch-Site": "same-origin", "Origin": "http://testserver"}, 201),
+    ({"Origin": "http://testserver"}, 201),
+    ({}, 201),
+])
+def test_writes_from_another_site_are_refused(client, tmp_path, headers, status):
+    # Submitting runs a command, and a browser sends a text/plain POST to any site without
+    # asking, so a page elsewhere must not be able to start a job.
+    body = {"command": "true", "time": "1h", "cwd": str(tmp_path)}
+    assert client.post("/api/jobs", json=body, headers=headers).status_code == status
+
+
 def test_default_hosts_are_allowed_without_config(daemon):
     app = create_app(daemon, allowed_hosts=["testserver"])
     client = TestClient(app)

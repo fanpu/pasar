@@ -8,6 +8,7 @@ import shutil
 import time
 from dataclasses import asdict
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import (
@@ -246,7 +247,26 @@ def _new_app(cfg: Config, allowed_hosts: list[str] | None) -> FastAPI:
     if allowed_hosts:
         hosts = [*hosts, *allowed_hosts]
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
+
+    @app.middleware("http")
+    async def same_origin_writes(request: Request, call_next):
+        # Several POST routes run commands. A browser lets any page send a POST without a
+        # preflight (text/plain or a bare blob), so refuse writes another site starts.
+        if request.method not in ("GET", "HEAD", "OPTIONS") and _cross_site(request):
+            return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
+        return await call_next(request)
+
     return app
+
+
+def _cross_site(request: Request) -> bool:
+    site = request.headers.get("sec-fetch-site")
+    if site is not None:
+        return site not in ("same-origin", "none")
+    origin = request.headers.get("origin")
+    if origin is None:
+        return False
+    return urlsplit(origin).hostname != urlsplit("//" + request.headers.get("host", "")).hostname
 
 
 def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: None,
