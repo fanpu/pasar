@@ -299,6 +299,9 @@ def run(
                     reset.append(signum)
             os.execvpe(command[0], command, env)
         except OSError as exc:
+            # No worker took over this lease. Release the lock now: on macOS another
+            # reader can briefly still see it held after close following a failed exec.
+            fcntl.flock(slot.fd, fcntl.LOCK_UN)
             raise CommandError(exc) from exc
         finally:
             for signum in reset:
