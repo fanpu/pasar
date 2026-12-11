@@ -17,6 +17,12 @@ from tests.fakes_cloud import FakeProvider, run_now
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _host_state(tmp_path, monkeypatch):
+    """Keep the host-wide admission queues (CPU pool, Modal account caps) out of the real home."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
 @pytest.fixture
 def clock():
     return FakeClock()

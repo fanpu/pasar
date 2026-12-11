@@ -19,9 +19,9 @@ from fastapi.responses import (
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from pasar import __version__, cpu
+from pasar import __version__, cpu, modal_accounts
 from pasar.config import Config
-from pasar.cpu_history import CpuRecorder
+from pasar.cpu_history import CpuRecorder, _cpu_identity
 from pasar.daemon import UNSET, Conflict, Daemon, NotFound
 from pasar.guide import load_guide
 from pasar.mascot import manifest, resolve, resolve_builtin, resolve_job
@@ -436,6 +436,16 @@ def create_cpu_app(cfg: Config, *, allowed_hosts: list[str] | None = None,
     return app
 
 
+def _modal_identity(row: dict) -> dict:
+    # Only these fields leave the host's lock files; the rest of a label is its client's own.
+    labels = _cpu_identity(row)
+    source = row.get("source") or row.get("client") or labels["project"]
+    since = row.get("since")
+    return {"name": labels["name"] or labels["run"], "project": labels["project"],
+            "source": source if isinstance(source, str) else None,
+            "since": since if isinstance(since, int | float) and not isinstance(since, bool) else None}
+
+
 def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, gpu_dashboard: bool,
                           recorder: CpuRecorder | None):
     recorder = CpuRecorder() if recorder is None else recorder
@@ -457,6 +467,23 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
             "host": recorder.host(),
             "jobs": recorder.jobs(),
         }
+
+    @app.get("/api/modal-queue")
+    def modal_queue():
+        """Each Modal account's shared running-job cap: who holds a lease and who waits."""
+        rows = []
+        try:
+            for account in modal_accounts.accounts():
+                snapshot = modal_accounts.status(modal_accounts.state_directory() / account.key)
+                rows.append({
+                    "name": account.profiles[0], "aliases": account.profiles[1:],
+                    "limit": modal_accounts.LIMIT,
+                    "holders": [_modal_identity(row) for row in snapshot["holders"]],
+                    "waiters": [_modal_identity(row) for row in snapshot["waiters"]],
+                })
+        except (OSError, ValueError):
+            raise HTTPException(503, "Cannot read the Modal queue") from None
+        return {"accounts": rows}
 
     @app.get("/api/mascot")
     async def mascot_manifest():

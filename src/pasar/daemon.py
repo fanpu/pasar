@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from pasar import gitinfo
+from pasar import gitinfo, modal_accounts
 from pasar.cloud.base import AccountUnusable, Credit, GpuRow, parse_gpu, price_list
 from pasar.cloud.bundle import Bundle, BundleError, EnvSpec, build_bundle, check_platform
 from pasar.cloud.cost import Ledger, estimate, hourly_rate
@@ -204,6 +204,12 @@ class Daemon:
         # Waiting jobs of a configured target whose provider failed to start, already told
         # about: `_drop_unreachable` leaves them where they are and says so once each.
         self._stranded: set[int] = set()
+        # The per-account Modal cap, shared with every other launcher on this host: each target's
+        # account directory (None where there is no cap to take), the lease each live Modal job
+        # holds, and the ticket each approved job waiting on its account holds.
+        self._modal_dirs: dict[str, Path | None] = {}
+        self._modal_leases: dict[int, modal_accounts.Slot] = {}
+        self._modal_tickets: dict[int, object] = {}
 
     # ---- helpers
     def job_dir(self, job_id: int) -> Path:
@@ -2323,6 +2329,8 @@ class Daemon:
     def _schedule_cloud(self, now: float) -> None:
         """One lane per target: bid order, the concurrency cap, then the budget."""
         self.cloud_decisions = {}
+        short = self._hold_modal_leases()
+        waiting: set[int] = set()
         for name, ex in self._cloud_executors():
             target = self.cfg.clouds.get(name)
             if target is None:
@@ -2346,6 +2354,7 @@ class Daemon:
                                     spent_day=self.ledger.settled_day(name),
                                     spent_month=self.ledger.settled_month(name),
                                     committed=self.ledger.committed(name))
+            self._gate_modal(decision, target, short, waiting, now)
             self.cloud_decisions[name] = decision
             if decision.probe is not None:
                 # Worth a line somebody can find later: this attempt ran against the target's own
@@ -2358,6 +2367,91 @@ class Daemon:
                     "left, so the provider is being asked directly")
             for job_id in decision.launch:
                 self._launch_cloud(self.job(job_id), target, ex, now)
+                if job_id in self._modal_leases and self.job(job_id).state not in ACTIVE:
+                    self._modal_leases.pop(job_id).release()
+        for job_id in set(self._modal_tickets) - waiting:
+            self._modal_tickets.pop(job_id).release()
+
+    def _modal_dir(self, target: CloudTarget) -> Path | None:
+        if target.provider != "modal":
+            return None
+        if target.name not in self._modal_dirs:
+            try:
+                self._modal_dirs[target.name] = modal_accounts.directory(target.profile or None)
+            except KeyError as e:
+                log.warning("%s has no shared Modal account cap: %s", target.name, e)
+                self._modal_dirs[target.name] = None
+        return self._modal_dirs[target.name]
+
+    @staticmethod
+    def _modal_label(job: Job, target: CloudTarget, since: float) -> dict:
+        return {"client": "pasar", "name": job.spec.name or f"job {job.id}",
+                "project": Path(job.spec.cwd).name, "source": f"pasar:{target.name}",
+                "since": since, "job": job.id}
+
+    def _hold_modal_leases(self) -> set[Path]:
+        """Release the account leases of Modal jobs that have ended and take them again for live
+        ones this process holds none for — after a restart, all of them. Returns the accounts
+        that could not cover every live job, where nothing new may start."""
+        active = {j.id: j for j in self.store.list_jobs(ACTIVE)}
+        for job_id in set(self._modal_leases) - set(active):
+            self._modal_leases.pop(job_id).release()
+        short: set[Path] = set()
+        for job in active.values():
+            target = self.cfg.clouds.get(job.spec.target)
+            d = self._modal_dir(target) if target is not None else None
+            if job.id in self._modal_leases or d is None or d in short:
+                continue
+            att = self.store.current_attempt(job.id)
+            since = att.start_time if att is not None else self.clock()
+            # Ahead of any waiter: this job is already running on the account.
+            lease = modal_accounts.try_acquire(d, self._modal_label(job, target, since),
+                                               waiter_path=None, first_eligible=lambda: None)
+            if lease is None:
+                log.warning("%s's Modal account is over its cap of %d with job %s running",
+                            target.name, modal_accounts.LIMIT, job.id)
+                short.add(d)
+            else:
+                self._modal_leases[job.id] = lease
+        return short
+
+    def _gate_modal(self, decision: CloudDecision, target: CloudTarget, short: set[Path],
+                    waiting: set[int], now: float) -> None:
+        """Take an account lease for each launch the lane decided on; a job that cannot get one
+        stays queued, holding its place in the account's queue."""
+        d = self._modal_dir(target)
+        if d is None:
+            return
+        for job_id in list(decision.launch):
+            ticket = self._modal_tickets.get(job_id)
+            lease = None
+            if d not in short:
+                job = self.job(job_id)
+
+                def acquired(job_id=job_id) -> None:
+                    self._modal_tickets.pop(job_id).release()
+
+                lease = modal_accounts.try_acquire(
+                    d, self._modal_label(job, target, now),
+                    waiter_path=ticket.path if ticket else None,
+                    first_eligible=lambda: modal_accounts.first_eligible(d),
+                    renew=ticket.renew if ticket else None,
+                    on_acquired=acquired if ticket else None)
+            if lease is not None:
+                self._modal_leases[job_id] = lease
+                continue
+            # Everything behind a job that cannot start waits too, so the queue keeps its order.
+            short.add(d)
+            if ticket is None:
+                ticket = self._modal_tickets[job_id] = modal_accounts.ticket(
+                    d, self._modal_label(self.job(job_id), target, now))
+            else:
+                ticket.renew()
+            waiting.add(job_id)
+            decision.launch.remove(job_id)
+            decision.blocked[job_id] = "concurrency"
+            if decision.probe == job_id:
+                decision.probe = None
 
     def _fail_launch(self, job: Job, n: int, unit: str, now: float, message: str) -> None:
         self.store.insert_attempt(Attempt(job.id, n, unit, now, end_time=now,

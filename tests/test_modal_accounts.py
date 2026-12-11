@@ -1,0 +1,117 @@
+"""One running-job cap per Modal account, however many profiles and targets point at it."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from pasar import modal_accounts
+from pasar.api import create_cpu_app
+from pasar.config import CloudTarget, Config
+from pasar.daemon import Daemon
+from pasar.db import Store
+from pasar.models import State
+from tests.fakes_cloud import FakeProvider, run_now
+from tests.test_daemon_cloud import cloud_spec, handle_of, repo  # noqa: F401
+
+TOKEN_ID = "ak-fake-token-id-0123456789"
+
+
+@pytest.fixture(autouse=True)
+def modal_toml(tmp_path, monkeypatch):
+    path = tmp_path / "modal.toml"
+    # Two profiles for one account, and a second account nobody launches on.
+    path.write_text(f'[p1]\ntoken_id = "{TOKEN_ID}"\ntoken_secret = "as-fake-1"\n'
+                    f'[p2]\ntoken_id = "{TOKEN_ID}"\ntoken_secret = "as-fake-2"\n'
+                    '[other]\ntoken_id = "ak-fake-other"\ntoken_secret = "as-fake-3"\n')
+    monkeypatch.setenv("MODAL_CONFIG_PATH", str(path))
+
+
+@pytest.fixture
+def make(tmp_path, clock, executor, probe, platform_check):
+    data = tmp_path / "data"
+    data.mkdir()
+    providers = {"a": FakeProvider(), "b": FakeProvider()}
+
+    def build():
+        base = {"provider": "modal", "daily_budget": 1000.0, "monthly_budget": 5000.0,
+                "max_running": 20}
+        cfg = Config(clouds={"a": CloudTarget(name="a", profile="p1", **base),
+                             "b": CloudTarget(name="b", profile="p2", **base)})
+        daemon = Daemon(cfg, Store(data / "pasar.db"), executor, probe, data, clock=clock,
+                        providers=providers, platform_check=platform_check, background=run_now)
+        daemon.pull_settle = 0
+        return daemon
+
+    return build, providers
+
+
+def submit_eleven(daemon, repo):  # noqa: F811
+    ids = []
+    for i in range(11):
+        job = daemon.submit(cloud_spec(repo, target="ab"[i % 2], name=f"run-{i}"))
+        daemon.approve(job.id)
+        ids.append(job.id)
+    daemon.tick()
+    return ids
+
+
+def states(daemon, ids):
+    return [daemon.job(i).state for i in ids]
+
+
+def test_eleven_launches_on_two_aliases_run_ten_and_the_eleventh_waits(make, repo):  # noqa: F811
+    build, providers = make
+    daemon = build()
+    ids = submit_eleven(daemon, repo)
+    assert states(daemon, ids).count(State.RUNNING) == 10
+    [waiting] = [i for i in ids if daemon.job(i).state == State.QUEUED]
+    assert daemon.cloud_decisions[daemon.job(waiting).spec.target].blocked[waiting] == "concurrency"
+
+    queue = TestClient(create_cpu_app(daemon.cfg, allowed_hosts=["testserver"])).get(
+        "/api/modal-queue").json()["accounts"]
+    account = next(a for a in queue if a["name"] == "p1")
+    assert account["aliases"] == ["p2"] and account["limit"] == 10
+    assert len(account["holders"]) == 10 and len(account["waiters"]) == 1
+    assert set(account["waiters"][0]) == {"name", "project", "source", "since"}
+    assert account["waiters"][0]["source"] in ("pasar:a", "pasar:b")
+
+    done = ids[0]
+    providers[daemon.job(done).spec.target].finish(handle_of(daemon, done), 0)
+    daemon.tick()
+    assert daemon.job(done).state == State.COMPLETED
+    assert daemon.job(waiting).state == State.RUNNING
+    assert len(modal_accounts.status(modal_accounts.directory("p1"))["holders"]) == 10
+
+
+def test_a_restarted_daemon_retakes_leases_before_launching_more(make, repo):  # noqa: F811
+    build, _ = make
+    first = build()
+    ids = submit_eleven(first, repo)
+    # The process dies: its locks go with it, its sandboxes keep running.
+    for lease in first._modal_leases.values():
+        lease.release()
+    for ticket in first._modal_tickets.values():
+        ticket.release()
+
+    second = build()
+    second.reconcile()
+    second.tick()
+    assert states(second, ids).count(State.RUNNING) == 10
+    directory = modal_accounts.directory("p2")
+    assert len(modal_accounts.status(directory)["holders"]) == 10
+    outsider = modal_accounts.try_acquire(directory, {"name": "x"}, waiter_path=None,
+                                          first_eligible=lambda: None)
+    assert outsider is None
+
+
+def test_the_account_key_never_contains_the_token(tmp_path):
+    p1, p2, other = (modal_accounts.directory(p) for p in ("p1", "p2", "other"))
+    assert p1 == p2 != other
+    assert TOKEN_ID not in str(p1) and len(p1.name) == 16
+    lease = modal_accounts.try_acquire(p1, {"name": "x"}, waiter_path=None,
+                                       first_eligible=lambda: None)
+    try:
+        for path in (tmp_path / "state").rglob("*"):
+            assert TOKEN_ID not in path.name
+            assert not path.is_file() or TOKEN_ID not in path.read_text()
+    finally:
+        lease.release()
