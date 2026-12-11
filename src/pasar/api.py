@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from pasar import __version__, cpu, modal_accounts
+from pasar.cluster import Cluster
 from pasar.config import Config
 from pasar.cpu_history import CpuRecorder, _cpu_identity
 from pasar.daemon import UNSET, Conflict, Daemon, NotFound
@@ -216,7 +217,8 @@ def _new_app(cfg: Config, allowed_hosts: list[str] | None) -> FastAPI:
 def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: None,
                allowed_hosts: list[str] | None = None, webui_dir: Path | None = None,
                shutdown: asyncio.Event | None = None,
-               cpu_recorder: CpuRecorder | None = None) -> FastAPI:
+               cpu_recorder: CpuRecorder | None = None,
+               cluster: Cluster | None = None) -> FastAPI:
     cfg = daemon.cfg
     app = _new_app(cfg, allowed_hosts)
 
@@ -410,6 +412,11 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
             return {"power_w": [], "temp_c": [], "util_pct": []}
         return await asyncio.to_thread(prom.gpu_series, minutes, daemon.clock())
 
+    @app.get("/api/snapshot")
+    async def snapshot_once():
+        """One `/api/stream` snapshot, for a peer polling this machine."""
+        return snapshot()
+
     @app.get("/api/stream")
     async def stream(limit: int | None = None):
         return StreamingResponse(_stream_updates(daemon, snapshot, limit, shutdown=shutdown),
@@ -423,16 +430,19 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
     async def llms_cloud_txt():
         return PlainTextResponse(load_guide("cloud"))
 
-    _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=True, recorder=cpu_recorder)
+    _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=True, recorder=cpu_recorder,
+                          cluster=cluster, snapshot=snapshot)
     return app
 
 
 def create_cpu_app(cfg: Config, *, allowed_hosts: list[str] | None = None,
                    webui_dir: Path | None = None,
-                   cpu_recorder: CpuRecorder | None = None) -> FastAPI:
+                   cpu_recorder: CpuRecorder | None = None,
+                   cluster: Cluster | None = None) -> FastAPI:
     """Serve the CPU queue dashboard without starting a GPU scheduler or opening its database."""
     app = _new_app(cfg, allowed_hosts)
-    _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=False, recorder=cpu_recorder)
+    _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=False, recorder=cpu_recorder,
+                          cluster=cluster)
     return app
 
 
@@ -447,8 +457,10 @@ def _modal_identity(row: dict) -> dict:
 
 
 def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, gpu_dashboard: bool,
-                          recorder: CpuRecorder | None):
+                          recorder: CpuRecorder | None, cluster: Cluster | None = None,
+                          snapshot=None):
     recorder = CpuRecorder() if recorder is None else recorder
+    cluster = Cluster(cfg.cluster) if cluster is None else cluster
 
     @app.get("/api/cpu")
     def cpu_status():
@@ -484,6 +496,25 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         except (OSError, ValueError):
             raise HTTPException(503, "Cannot read the Modal queue") from None
         return {"accounts": rows}
+
+    async def _or_none(read):
+        try:
+            return await asyncio.to_thread(read)
+        except HTTPException:
+            return None
+
+    @app.get("/api/cluster")
+    async def cluster_view():
+        """This machine's state, read now, and each peer's last read. Never asks a peer for its
+        own /api/cluster, so reads do not recurse."""
+        return cluster.view({"snapshot": snapshot() if snapshot else None,
+                             "cpu": await _or_none(cpu_status),
+                             "modal": await _or_none(modal_queue)})
+
+    @app.api_route("/api/machines/{name}/{path:path}", methods=["GET", "POST", "PATCH"])
+    async def machine_proxy(name: str, path: str, request: Request):
+        """Writes go to the machine that owns the job: forward to its `/api/{path}`."""
+        return await cluster.forward(name, path, request)
 
     @app.get("/api/mascot")
     async def mascot_manifest():

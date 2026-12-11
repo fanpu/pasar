@@ -151,6 +151,10 @@ and its DNS name to `allowed_hosts` (see [Configure](#configure)), then point th
     prometheus_url = "http://127.0.0.1:9090"
     allowed_hosts = ["mybox.example.ts.net"]   # extra Host-header names to accept
 
+    [cluster]                    # other machines to show and send jobs to; see docs/cluster.md
+    name = "mini"                # this machine's name (default: its short hostname)
+    peers = { spark = "https://spark.example.ts.net:8451" }
+
 ## Web UI
 
 The web UI is built from a clone as part of [Install](#install) above (`cd web && npm ci && npm

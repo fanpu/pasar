@@ -48,11 +48,12 @@ name = "mini"                      # this machine's name in the cluster
 peers = { spark = "https://spark.example.ts.net:8451" }
 ```
 
-A machine with no `[cluster]` table is a cluster of one and behaves exactly as before. A peer's URL is
-the address its dashboard is published at, for example the `tailscale serve` HTTPS port. Peers
-are named in both directions, so adding a third machine means one line in each existing config
-and a full list in the new one. A machine missing from one list is still a machine, but only the
-dashboards that list it show it.
+`name` defaults to the machine's short hostname, lowercased, and may use lowercase letters, digits
+and hyphens. Each peer is an `http://` or `https://` base URL, the address its dashboard is
+published at, for example its `tailscale serve` HTTPS port. A machine with no `[cluster]` table is
+a cluster of one and behaves exactly as before. Peers are named in both directions, so adding a
+third machine means one line in each existing config and a full list in the new one. A machine
+missing from one list still runs, but only the dashboards that list it show it.
 
 Pasar does not authenticate peers itself. The boundary is the private network. pasard listens on
 loopback and is published with `tailscale serve`, which only accepts devices on the tailnet. Anyone
@@ -80,9 +81,8 @@ job's does. Pasar bundles the git-tracked files of the working directory, as it 
 unpacks it into its own work directory and queues the job there like any local job. Results stay
 on that machine until `pasar pull spark·12` copies the job's output directory back.
 
-`--on` already names cloud targets. Machine names and cloud target names share one namespace, and
-the config rejects a clash. The bundle has the same size limit as a cloud bundle (256 MiB by
-default).
+`--on` already names cloud targets and groups. Machine names share that namespace, and the config
+rejects a clash. The bundle has the same size limit as a cloud bundle (256 MiB by default).
 
 `pasar submit --on any` lets Pasar choose. It asks every reachable machine when the job would start
 there. That is the start time the machine's dashboard already projects for queued jobs, from

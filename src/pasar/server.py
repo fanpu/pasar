@@ -13,6 +13,7 @@ import uvicorn
 
 from pasar.api import create_app, create_cpu_app
 from pasar.cloud.providers import build_providers
+from pasar.cluster import Cluster
 from pasar.config import Config, load_config
 from pasar.cpu_history import CpuRecorder
 from pasar.daemon import Daemon
@@ -33,7 +34,7 @@ def split_bind(bind: str) -> tuple[str, int]:
 
 
 def build(cfg: Config, wake=lambda: None, shutdown: asyncio.Event | None = None,
-          cpu_recorder: CpuRecorder | None = None):
+          cpu_recorder: CpuRecorder | None = None, cluster: Cluster | None = None):
     data = Path(cfg.data_dir)
     (data / "jobs").mkdir(parents=True, exist_ok=True)
     store = Store(data / "pasar.db")
@@ -42,7 +43,7 @@ def build(cfg: Config, wake=lambda: None, shutdown: asyncio.Event | None = None,
     daemon = Daemon(cfg, store, SystemdExecutor(), Probe(), data, metrics=metrics,
                     providers=build_providers(cfg, data))
     return daemon, create_app(daemon, prom=prom, wake=wake, shutdown=shutdown,
-                              cpu_recorder=cpu_recorder)
+                              cpu_recorder=cpu_recorder, cluster=cluster)
 
 
 class _Server(uvicorn.Server):
@@ -99,11 +100,13 @@ async def serve(cfg: Config, *, cpu_only: bool = False) -> None:
     wakeup = asyncio.Event()
     shutdown = asyncio.Event()
     recorder = CpuRecorder()
+    cluster = Cluster(cfg.cluster)
     if cpu_only or sys.platform == "darwin":
-        app = create_cpu_app(cfg, cpu_recorder=recorder)
+        app = create_cpu_app(cfg, cpu_recorder=recorder, cluster=cluster)
         daemon = None
     else:
-        daemon, app = build(cfg, wake=wakeup.set, shutdown=shutdown, cpu_recorder=recorder)
+        daemon, app = build(cfg, wake=wakeup.set, shutdown=shutdown, cpu_recorder=recorder,
+                            cluster=cluster)
         daemon.reconcile()
     recorder.start()
 
@@ -128,7 +131,7 @@ async def serve(cfg: Config, *, cpu_only: bool = False) -> None:
 
     try:
         tasks = [_schedule(daemon, cfg.tick, wakeup, shutdown)] if daemon is not None else []
-        await asyncio.gather(*tasks, *(s.serve() for s in servers))
+        await asyncio.gather(*tasks, cluster.run(shutdown), *(s.serve() for s in servers))
     finally:
         recorder.stop()
         for sig in SHUTDOWN_SIGNALS:
@@ -137,6 +140,7 @@ async def serve(cfg: Config, *, cpu_only: bool = False) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per peer poll otherwise
     parser = argparse.ArgumentParser(description="Serve the Pasar scheduler and dashboard")
     parser.add_argument("--cpu-only", action="store_true",
                         help="serve the read-only CPU queue dashboard (default on macOS)")
