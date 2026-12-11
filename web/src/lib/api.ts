@@ -1,5 +1,5 @@
 import type {
-  GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
+  CpuSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
   SparkMap, SubmitBody,
 } from "./types";
 
@@ -27,8 +27,9 @@ async function detailMessage(res: Response): Promise<string> {
   return `HTTP ${res.status}`;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const init: RequestInit = { method };
+  if (signal) init.signal = signal;
   if (body !== undefined) {
     init.headers = { "Content-Type": "application/json" };
     init.body = JSON.stringify(body);
@@ -61,6 +62,9 @@ export function getMetrics(id: number): Promise<MetricSummary[]> {
 /** Row sparklines for many jobs at once — one request for the whole table. */
 export function getSparks(ids: number[]): Promise<SparkMap> {
   return request("GET", `/api/sparks?ids=${ids.join(",")}`);
+}
+export function getCpu(signal: AbortSignal): Promise<CpuSnapshot> {
+  return request("GET", "/api/cpu", undefined, signal);
 }
 export function getGpu(minutes = 30): Promise<GpuSeries> {
   return request("GET", `/api/gpu?minutes=${minutes}`);

@@ -142,3 +142,16 @@ export interface RestartBody {
   mem?: string | number | null; whole_gpu?: boolean; time?: string | number | null; bid?: number;
   retries?: number; preempt?: boolean;
 }
+
+export interface CpuJob {
+  name: string | null;
+  run: string | null;
+  project: string | null;
+}
+
+export interface CpuSnapshot {
+  gpu_dashboard: boolean;
+  capacity: { max_jobs: number; threads_per_job: number } | null;
+  holders: (CpuJob & { slot: number })[];
+  waiters: (CpuJob & { position: number; limit: number })[];
+}
