@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { JobDetail, JobView, RestartBody, SubmitBody } from "../lib/types";
-  import { submitJob, restartJob, ApiError } from "../lib/api";
+  import { submitJob, restartJob, ApiError, via } from "../lib/api";
   import { gib } from "../lib/format";
   import Modal from "./Modal.svelte";
 
@@ -10,8 +10,10 @@
     job?: JobDetail;
     onclose: () => void;
     ondone: (job: JobView) => void;
+    // The cluster peer that owns the restarted job.
+    machine?: string | null;
   }
-  let { mode, job, onclose, ondone }: Props = $props();
+  let { mode, job, onclose, ondone, machine = null }: Props = $props();
 
   const CWD_KEY = "pasar.cwd";
 
@@ -94,7 +96,7 @@
       } else {
         const current = job;
         if (!current) return;
-        result = await restartJob(current.id, buildRestartBody(current));
+        result = await restartJob(current.id, buildRestartBody(current), ...via(machine));
       }
       ondone(result);
       onclose();

@@ -4,8 +4,9 @@
   import { dur } from "../lib/format";
   import StatePill from "./StatePill.svelte";
 
-  let { poll }: { poll: QueuePoll<ModalQueueSnapshot> } = $props();
-  const accounts = $derived(poll.snapshot?.accounts ?? []);
+  // In a cluster, `snapshot` is every machine's accounts merged (see `mergeModal`).
+  let { poll, snapshot }: { poll: QueuePoll<ModalQueueSnapshot>; snapshot?: ModalQueueSnapshot | null } = $props();
+  const accounts = $derived((snapshot === undefined ? poll.snapshot : snapshot)?.accounts ?? []);
   const busy = $derived(accounts.filter((a) => a.holders.length || a.waiters.length));
   const idle = $derived(accounts.filter((a) => !a.holders.length && !a.waiters.length));
   const now = $derived((poll.updated?.getTime() ?? Date.now()) / 1000);
@@ -19,6 +20,7 @@
       <li>
         <StatePill state={job.state} />
         {#if job.place}<span class="small faint">{job.place}</span>{/if}
+        {#if job.machine}<span class="mtag">{job.machine}</span>{/if}
         <span class="jname">{job.name}</span>
         <span class="small dim ctx">{[job.project, job.source].filter(Boolean).join(" · ")}</span>
         <span class="spacer"></span>
@@ -82,6 +84,7 @@
   .jobs { list-style: none; margin: 6px 0 0; padding: 0; }
   .jobs li { display: flex; align-items: center; gap: 8px; padding: 5px 0; flex-wrap: wrap; }
   .idle { margin: 6px 0 0; }
+  .mtag { font-size: 10px; font-weight: 900; color: var(--ink-2); border: 1.5px solid var(--line-2); border-radius: 99px; padding: 0 6px; line-height: 1.4; }
   summary { cursor: pointer; margin-top: 4px; font-weight: 800; }
   .jname { font-weight: 800; overflow-wrap: anywhere; }
   .ctx { overflow-wrap: anywhere; }

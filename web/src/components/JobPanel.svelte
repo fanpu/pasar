@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getJob, cancelJob, setBid, restartJob, getEvents, getGpu, getMetrics, getUsage, ApiError } from "../lib/api";
+  import { getJob, cancelJob, setBid, restartJob, getEvents, getGpu, getMetrics, getUsage, ApiError, via } from "../lib/api";
   import { mascot } from "../lib/mascot.svelte";
   import { dur, fmtGib, gib, hm, metric } from "../lib/format";
   import { jobColor, JOB_COLORS } from "../lib/colors";
@@ -31,8 +31,13 @@
     onfilter?: (tag: string) => void;
     onclose: () => void;
     onrestartwith: (job: JobDetail) => void;
+    // In a cluster: the machine that owns the job, and whether it is a peer, whose job is read
+    // and changed through this machine's `/api/machines/<name>/`.
+    machine?: string | null;
+    peer?: boolean;
   }
-  let { id, live, now, grafanaUrl, jobs = [], onfilter, onclose, onrestartwith }: Props = $props();
+  let { id, live, now, grafanaUrl, jobs = [], onfilter, onclose, onrestartwith, machine = null, peer = false }: Props = $props();
+  const on = $derived(via(peer ? machine : null));
 
   const FINISHED = new Set<JobView["state"]>(["completed", "failed", "cancelled"]);
   const TABS = [
@@ -91,7 +96,7 @@
   async function load(forId: number, key: string): Promise<void> {
     const myRequest = ++requestId;
     try {
-      const d = await getJob(forId);
+      const d = await getJob(forId, ...on);
       if (myRequest !== requestId) return;
       detail = d;
       notFound = false;
@@ -167,7 +172,7 @@
     async function tick(): Promise<void> {
       const elapsedMin = startTime !== null ? Math.ceil((latestNow - startTime) / 60) : 5;
       const minutes = Math.min(240, Math.max(5, elapsedMin));
-      const [u, g] = await Promise.allSettled([getUsage(forId), getGpu(minutes)]);
+      const [u, g] = await Promise.allSettled([getUsage(forId, ...on), getGpu(minutes, ...on)]);
       if (cancelled || forId !== id) return;
       if (u.status === "fulfilled") usage = u.value;
       if (g.status === "fulfilled") gpu = g.value;
@@ -188,7 +193,7 @@
     let cancelled = false;
     (async () => {
       try {
-        const [m, u] = await Promise.all([getMetrics(forId), getUsage(forId)]);
+        const [m, u] = await Promise.all([getMetrics(forId, ...on), getUsage(forId, ...on)]);
         if (cancelled || forId !== id) return;
         metricsSummary = m;
         usage = u;
@@ -213,7 +218,7 @@
     const myGen = ++eventsGen;
     (async () => {
       try {
-        const evs = await getEvents(forId);
+        const evs = await getEvents(forId, ...on);
         if (myGen !== eventsGen) return;
         events = evs;
         committedEventsKey = key;
@@ -243,7 +248,7 @@
     busy = "cancel";
     actionError = null;
     try {
-      await cancelJob(id);
+      await cancelJob(id, ...on);
     } catch (e) {
       actionError = e instanceof ApiError ? e.message : String(e);
     } finally {
@@ -255,7 +260,7 @@
     busy = "restart";
     actionError = null;
     try {
-      await restartJob(id);
+      await (on.length ? restartJob(id, undefined, ...on) : restartJob(id));
     } catch (e) {
       actionError = e instanceof ApiError ? e.message : String(e);
     } finally {
@@ -270,7 +275,7 @@
   async function saveBid(bid: number, preempt: boolean): Promise<void> {
     actionError = null;
     try {
-      await setBid(id, bid, preempt);
+      await setBid(id, bid, preempt, ...on);
     } catch (e) {
       actionError = e instanceof ApiError ? e.message : String(e);
       throw e;
@@ -424,7 +429,7 @@
     <img src={mascotImg} alt="" width="72" height="72" />
   {:else}
     <div class="dhead">
-      <JobChip id={jobView.id} tags={jobView.tags} />
+      <JobChip id={jobView.id} tags={jobView.tags} machine={machine ?? undefined} />
       <h2 id="jobpanel-heading" tabindex="-1" bind:this={headingEl}>{jobView.name}</h2>
       <StatePill job={jobView} />
       <button class="x" type="button" onclick={onclose} aria-label="Close">✕</button>
@@ -531,7 +536,7 @@
       {/if}
     </section>
     <section data-tab="logs overview">
-      <LogView id={jobView.id} follow={isLiveState} />
+      <LogView id={jobView.id} follow={isLiveState} machine={peer ? machine : null} />
     </section>
     <section data-tab="events overview">
       {#if detail}

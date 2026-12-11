@@ -17,8 +17,10 @@
     onclose: () => void;
     // Called once the server has agreed, with a line fit for a toast.
     ondone?: (message: string) => void;
+    // The cluster peer that owns the job, approved through this machine.
+    machine?: string | null;
   }
-  let { job, target, extend = false, gone = null, onclose, ondone = () => {} }: Props = $props();
+  let { job, target, extend = false, gone = null, onclose, ondone = () => {}, machine = null }: Props = $props();
 
   // Every job handed to this dialog is a cloud job; the fallback only keeps the types honest.
   const c = $derived(job.cloud!);
@@ -81,9 +83,11 @@
       // The toast says what the daemon agreed to, from its answer, not what this dialog showed.
       // The account it showed goes with the yes: if the job has moved to another since, the
       // daemon refuses rather than spend somebody else's credit.
-      const after = raise === null
-        ? await api.approve(job.id, extend, c.target)
-        : await api.approve(job.id, extend, c.target, raise);
+      const after = machine
+        ? await api.approve(job.id, extend, c.target, raise ?? undefined, machine)
+        : raise === null
+          ? await api.approve(job.id, extend, c.target)
+          : await api.approve(job.id, extend, c.target, raise);
       const ceiling = money(after.cloud?.max_cost);
       ondone(extend ? `#${job.id} got more time · up to ${ceiling}` : `#${job.id} approved · up to ${ceiling}`);
       onclose();

@@ -8,8 +8,10 @@
     counts: Record<StateFilter, number>;
     known: { tags: string[]; by: string[] };
     onchange: (f: Filter, replace?: boolean) => void;
+    // The cluster's machines; the machine filter shows only when there are several.
+    machines?: string[];
   }
-  let { filter, counts, known, onchange }: Props = $props();
+  let { filter, counts, known, onchange, machines = [] }: Props = $props();
 
   const SEARCH_DEBOUNCE_MS = 200;
 
@@ -60,6 +62,11 @@
     onchange({ ...f, by: f.by.filter((b) => b !== by) }, false);
   }
 
+  function removeMachine(m: string): void {
+    const f = flushed();
+    onchange({ ...f, machines: (f.machines ?? []).filter((x) => x !== m) }, false);
+  }
+
   function onAddTag(e: Event): void {
     const select = e.target as HTMLSelectElement;
     const tag = select.value;
@@ -77,6 +84,15 @@
     if (!f.by.includes(by)) onchange({ ...f, by: [...f.by, by] }, false);
   }
 
+  function onAddMachine(e: Event): void {
+    const select = e.target as HTMLSelectElement;
+    const m = select.value;
+    select.value = "";
+    if (!m) return;
+    const f = flushed();
+    if (!(f.machines ?? []).includes(m)) onchange({ ...f, machines: [...(f.machines ?? []), m] }, false);
+  }
+
   function clear(): void {
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer);
@@ -87,6 +103,7 @@
 
   const addableTags = $derived(known.tags.filter((t) => !filter.tags.includes(t)));
   const addableBy = $derived(known.by.filter((b) => !filter.by.includes(b)));
+  const addableMachines = $derived(machines.filter((m) => !(filter.machines ?? []).includes(m)));
 </script>
 
 <div class="fbar">
@@ -129,6 +146,18 @@
         <button type="button" class="xbtn" aria-label="remove submitter {by}" onclick={() => removeBy(by)}>×</button>
       </span>
     {/each}
+    {#each filter.machines ?? [] as m (m)}
+      <span class="fchip">
+        machine: {m}
+        <button type="button" class="xbtn" aria-label="remove machine {m}" onclick={() => removeMachine(m)}>×</button>
+      </span>
+    {/each}
+    {#if machines.length > 1}
+      <select class="add" aria-label="add machine filter" onchange={onAddMachine}>
+        <option value="">+ machine</option>
+        {#each addableMachines as m (m)}<option value={m}>{m}</option>{/each}
+      </select>
+    {/if}
     <select class="add" aria-label="add tag filter" onchange={onAddTag}>
       <option value="">+ tag</option>
       {#each addableTags as t (t)}<option value={t}>{t}</option>{/each}
