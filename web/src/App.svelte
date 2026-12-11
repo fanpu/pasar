@@ -126,6 +126,8 @@
   });
   const peerJobs = $derived(machines.filter((m) => !m.self).flatMap((m) => [...m.jobs, ...m.cpuJobs]));
   const peerActive = $derived(peerJobs.filter((j) => !(j.cpu && j.state === "completed")));
+  // What the header and title count: an unreachable peer's last state is not known to be current.
+  const peerCounted = $derived(peerActive.filter((j) => !j.stale));
   const modalMerged = $derived(cluster ? mergeModal(machines.map((m) => ({ machine: m.name, snapshot: m.modal }))) : undefined);
 
   const allJobs = new AllJobs();
@@ -278,7 +280,7 @@
   const cpuMood = $derived.by(() => {
     const first = cpuActive.find((j) => j.state === "queued" && j.cpu?.position === 1);
     // In a cluster the count covers every machine.
-    const running = [...cpuActive, ...peerActive].filter((j) => j.state === "running").length;
+    const running = [...cpuActive, ...peerCounted].filter((j) => j.state === "running").length;
     const state: MascotState = cpu.failed ? "hmm" : first ? "waiting" : running ? "busy" : "idle";
     const say = cpu.snapshot ? `${running} job${running === 1 ? "" : "s"} running` : "Connecting…";
     const sub = first ? `next up: ${first.name}` : cluster ? `across ${cluster.machines.length} machines` : "no GPU on this host";
@@ -288,7 +290,7 @@
   const currentMood = $derived(!gpuHost ? cpuMood : 
     mood({
       status: live.snapshot?.status ?? null,
-      jobs: cluster ? [...(live.snapshot?.jobs ?? []), ...cpuActive, ...peerActive] : (live.snapshot?.jobs ?? []),
+      jobs: cluster ? [...(live.snapshot?.jobs ?? []), ...cpuActive, ...peerCounted] : (live.snapshot?.jobs ?? []),
       tempC: latestTemp(live.gpu),
       recent,
       now: live.snapshot?.status.now ?? Date.now() / 1000,
@@ -309,7 +311,7 @@
   });
 
   $effect(() => {
-    const jobs = [...(live.snapshot?.jobs ?? []), ...cpuActive, ...peerActive];
+    const jobs = [...(live.snapshot?.jobs ?? []), ...cpuActive, ...peerCounted];
     const r = jobs.filter((j) => j.state === "running").length;
     const q = jobs.filter((j) => j.state === "queued").length;
     document.title = `pasar · ${r} running, ${q} queued`;
