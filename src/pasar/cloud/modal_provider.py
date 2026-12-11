@@ -12,6 +12,8 @@ and it survives a pasard restart: the unit name a job's attempt was recorded und
 its sandbox, through the tag, on a process that has never seen it.
 """
 
+from __future__ import annotations
+
 import importlib.util
 import logging
 import secrets

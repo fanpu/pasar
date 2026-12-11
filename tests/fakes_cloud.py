@@ -1,5 +1,7 @@
 """An in-memory provider: everything the cloud machinery needs, nothing that costs money."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from pathlib import Path
 
