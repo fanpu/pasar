@@ -1,4 +1,4 @@
-"""`pasar`: command-line client for the pasar daemon."""
+"""`pasar`: command-line client and host-local CPU queue."""
 
 import argparse
 import getpass
@@ -8,9 +8,11 @@ import shlex
 import sys
 import time
 from dataclasses import asdict
+from pathlib import Path
 
 import httpx
 
+from pasar import cpu, cpu_setup
 from pasar.cloud.check import CloudCheckResult, check_targets
 from pasar.config import DEFAULT_ADDRESS, load_config
 from pasar.guide import TOPICS, load_guide
@@ -350,13 +352,33 @@ def print_cloud_check(result: CloudCheckResult) -> None:
 
 
 def build_parser() -> Parser:
-    p = Parser(prog="pasar", description="Submit and manage jobs on the pasar GPU scheduler.")
+    p = Parser(prog="pasar", description="Manage GPU jobs and queue local CPU commands.")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=Parser)
 
     def add(name, help_):
         sp = sub.add_parser(name, help=help_)
         sp.add_argument("--json", action="store_true", help="machine-readable output")
         return sp
+
+    cpu_parser = sub.add_parser("cpu", help="queue or inspect local CPU commands")
+    cpu_sub = cpu_parser.add_subparsers(dest="cpu_cmd", required=True)
+    cpu_run = cpu_sub.add_parser("run", help="queue a foreground command")
+    cpu_status = cpu_sub.add_parser("status", help="list current holders and waiting commands")
+    setup = cpu_sub.add_parser("setup", help="recommend and initialize this CPU pool's capacity")
+    for parser in (cpu_run, cpu_status, setup):
+        parser.add_argument("--directory", type=Path,
+                            help="shared queue directory (default: the Pasar state directory)")
+    cpu_run.add_argument("--limit", type=int,
+                         help="start below this many occupied slots (default: pool capacity or 1)")
+    cpu_run.add_argument("--threads", type=int,
+                         help="math library thread cap (default: pool thread ceiling or 1)")
+    cpu_run.add_argument("--name", help="label shown in queue status (default: executable name)")
+    cpu_run.add_argument("command", nargs=argparse.REMAINDER,
+                         help="command and arguments, following --")
+    cpu_status.add_argument("--json", action="store_true", help="machine-readable output")
+    setup.add_argument("--update", action="store_true", help="replace existing pool settings")
+    setup.add_argument("--limit", type=int, help="override recommended maximum jobs")
+    setup.add_argument("--threads", type=int, help="override recommended threads per job")
 
     s = add("submit", "queue a job")
     s.add_argument("--time", required=True, help="estimated runtime, e.g. 2h30m")
@@ -572,11 +594,62 @@ def run(args, client: httpx.Client) -> int:
     return 0
 
 
+def run_cpu(args: argparse.Namespace) -> int:
+    directory = (args.directory or cpu.default_directory()).expanduser()
+    if args.cpu_cmd == "setup":
+        recommended, rationale = cpu_setup.recommend(*cpu_setup.detect_resources())
+        capacity, wrote = cpu_setup.install(
+            directory, recommended, update=args.update, limit=args.limit, threads=args.threads,
+        )
+        print(rationale)
+        print(f"Recommended {recommended.max_jobs} job(s), "
+              f"{recommended.threads_per_job} thread(s) per job.")
+        print(f"{'Saved' if wrote else 'Kept'} {capacity.max_jobs} job(s), "
+              f"{capacity.threads_per_job} thread(s) per job in {directory / 'capacity.json'}.")
+        return 0
+    if args.cpu_cmd == "run":
+        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        if not command or not command[0]:
+            raise ValueError("a command is required; use pasar cpu run -- COMMAND [ARG ...]")
+        name = args.name if args.name is not None else Path(command[0]).name
+        if not name.strip():
+            raise ValueError("name must not be blank")
+        cpu.run(directory, args.limit, name, command, threads=args.threads)
+        return 0
+
+    snapshot = cpu.status(directory)
+    if args.json:
+        print(json.dumps(snapshot))
+        return 0
+    if capacity := snapshot["capacity"]:
+        print(f"Pool capacity is {capacity['max_jobs']} jobs and "
+              f"{capacity['threads_per_job']} threads per job.")
+    for entry in snapshot["holders"]:
+        label = entry.get("name") or entry.get("run") or "unnamed"
+        print(f"running  slot {entry['slot']}  {label} (pid {entry.get('pid', '?')})")
+    for entry in snapshot["waiters"]:
+        label = entry.get("name") or entry.get("run") or "unnamed"
+        print(f"waiting  limit {entry['limit']}  {label} (pid {entry.get('pid', '?')})")
+    if not snapshot["holders"] and not snapshot["waiters"]:
+        print("CPU queue is empty.")
+    return 0
+
+
 def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
+    if args.cmd == "cpu":
+        try:
+            return run_cpu(args)
+        except KeyboardInterrupt:
+            return 130
+        except (cpu.CommandError, OSError, ValueError) as e:
+            print(f"pasar cpu: {e}", file=sys.stderr)
+            if isinstance(e, cpu.CommandError):
+                return e.exit_code
+            return EX_USAGE if isinstance(e, ValueError) else EX_UNAVAILABLE
     try:
         client = client or httpx.Client(base_url=base_url(), timeout=30)
         return run(args, client)

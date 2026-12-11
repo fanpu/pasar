@@ -24,10 +24,18 @@ Check the daemon is up and see the memory pool:
     external  0.0 GiB used outside pasar
     memory    88.2 GiB available, pressure 0.3%
 
-If pasard is unreachable, every CLI command exits **69** and prints an error to stderr instead of
+If pasard is unreachable, commands that use the daemon exit **69** and print an error to stderr instead of
 hanging. The web UI lives at the same address as the API (`http://127.0.0.1:8750/`, or
 `/jobs/<id>` for one job's detail page) — open it in a browser if you want to look, but nothing
 in this guide requires it.
+
+## Running local CPU work
+
+On macOS and Linux, `pasar cpu run --name build -- python build.py` waits for a slot and runs the
+command in the foreground. Use the shared queue directory and its existing capacity settings.
+Inspect it with `pasar cpu status --json`. `pasar cpu setup` can initialize a pool's limits using
+the resources available to its host. All three commands accept `--directory DIR` and work
+without a daemon connection.
 
 ## Submitting a job
 

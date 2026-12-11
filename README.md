@@ -1,6 +1,7 @@
 # pasar
 
-A friendly GPU job scheduler for a single machine that is designed for agents
+A friendly job scheduler for agents, with a local CPU queue and GPU scheduling for a single
+machine or cloud targets.
 
 *Pasar* is Malay for "market", a nod to *pasar malams*, "night markets" that
 are popular in Singapore (and also Malaysia and Indonesia). Unlike a literal
@@ -18,15 +19,15 @@ pasar malams, here jobs bid for time on the GPU to determine what to run next.
   safety margin and watches real usage (including unified-memory GPUs, via NVML).
 - **Knows why jobs died.** Out of memory, crashes, GPU errors, with the last log lines.
 - **Counts lost time** from preemptions and failures.
-- **Agent-friendly.** Every command has `--json`; `pasar wait` exit codes say what happened.
+- **Agent-friendly.** GPU commands and CPU status support `--json`. `pasar wait` exit codes say what happened.
 
 A web UI shows what's running, what's waiting, and why, alongside the command-line client — see
 [Web UI](#web-ui) below.
 
 ## Install
 
-Requires Linux with systemd, Python 3.11+, [uv](https://docs.astral.sh/uv/), and Node 20+ (only
-needed once, to build the web UI).
+To run the GPU service, use Linux with systemd, Python 3.11+, [uv](https://docs.astral.sh/uv/),
+and Node 20+ (only needed once, to build the web UI).
 
     git clone https://github.com/fanpu/pasar
     cd pasar/web && npm ci && npm run build && cd ..
@@ -49,6 +50,19 @@ needed once, to build the web UI).
 
 See [docs/jobs.md](docs/jobs.md) for writing jobs that checkpoint and resume, and
 [docs/design.md](docs/design.md) for how scheduling works.
+
+## Local CPU jobs
+
+On macOS and Linux, `pasar cpu` runs foreground commands under a shared concurrency limit. It
+uses the local filesystem and works without `pasard`, systemd, a GPU, or a cloud account.
+From the clone, install the CLI with `uv tool install .`.
+
+    pasar cpu setup
+    pasar cpu run --name report -- python build_report.py --format html
+    pasar cpu status
+
+Use `--directory DIR` on all three subcommands for a separate pool. See
+[docs/cpu.md](docs/cpu.md) for capacity setup, queue behavior, and the Python admission API.
 
 ## Cloud jobs
 

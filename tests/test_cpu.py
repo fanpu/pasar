@@ -1,0 +1,221 @@
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+
+import pytest
+
+from pasar import cpu
+from pasar.admission import admit
+from pasar.cli import main
+
+
+def _try(directory, limit=1, **kwargs):
+    return cpu.try_acquire(
+        directory, limit, {"name": "test"},
+        **{"waiter_path": None, "first_eligible": lambda _: None, **kwargs},
+    )
+
+
+def _assert_allocation_locked(directory):
+    with (directory / "allocate.lock").open() as lock, pytest.raises(BlockingIOError):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_slots_count_higher_indices_and_survive_parent_release(tmp_path):
+    first = _try(tmp_path, 2)
+    second = _try(tmp_path, 2)
+    assert (first.index, second.index) == (0, 1)
+    assert _try(tmp_path, 2) is None
+    with subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"],
+        stdin=subprocess.PIPE, pass_fds=(second.fd,),
+    ) as worker:
+        first.release()
+        second.release()
+        assert _try(tmp_path) is None
+        assert cpu.status(tmp_path)["holders"] == [
+            {"slot": 1, "name": "test", "pid": os.getpid()}
+        ]
+        worker.communicate(timeout=5)
+    replacement = _try(tmp_path)
+    assert replacement.index == 0
+    replacement.release()
+
+
+def test_slots_invoke_callbacks_inside_lock_and_release_if_callback_fails(tmp_path):
+    ticket = tmp_path / "waiting" / "ticket"
+    calls = []
+
+    def renew():
+        _assert_allocation_locked(tmp_path)
+        calls.append("renew")
+
+    def first_eligible(held):
+        _assert_allocation_locked(tmp_path)
+        assert held == 0
+        calls.append("choose")
+        return ticket
+
+    def on_acquired():
+        _assert_allocation_locked(tmp_path)
+        calls.append("consume")
+        raise RuntimeError("could not consume ticket")
+
+    assert _try(tmp_path, first_eligible=first_eligible, renew=renew) is None
+    with pytest.raises(RuntimeError, match="could not consume ticket"):
+        _try(tmp_path, first_eligible=first_eligible, waiter_path=ticket,
+             on_acquired=on_acquired, renew=renew)
+    assert calls == ["renew", "choose", "renew", "choose", "consume"]
+    assert cpu.status(tmp_path)["holders"] == []
+
+
+def test_admit_checks_order_and_releases_lease_if_ticket_consumption_fails(tmp_path):
+    ticket = tmp_path / "ticket"
+    calls = []
+
+    class Lease:
+        def release(self):
+            _assert_allocation_locked(tmp_path)
+            calls.append("release")
+
+    def record(entry):
+        _assert_allocation_locked(tmp_path)
+        calls.append(entry)
+
+    def select():
+        record("choose")
+        return ticket
+
+    def claim():
+        record("claim")
+        return Lease()
+
+    def consume():
+        record("consume")
+        raise OSError("ticket")
+
+    assert admit(tmp_path, waiter_path=None, first_eligible=select, claim=claim) is None
+    with pytest.raises(OSError, match="ticket"):
+        admit(tmp_path, waiter_path=ticket, first_eligible=select, claim=claim,
+              renew=lambda: record("renew"), on_acquired=consume)
+    assert calls == ["choose", "renew", "choose", "claim", "consume", "release"]
+
+
+def _wait_for_snapshot(directory, predicate):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        snapshot = cpu.status(directory)
+        if predicate(snapshot):
+            return snapshot
+        time.sleep(0.025)
+    pytest.fail(f"queue did not reach expected state: {cpu.status(directory)}")
+
+
+def _start(stack, directory, name, limit, gate):
+    launcher = [sys.executable, "-c", "from pasar.cli import main; raise SystemExit(main())"]
+    workload = [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(int(sys.argv[1]))", "7"]
+    process = subprocess.Popen(
+        [*launcher, "cpu", "run", "--directory", str(directory), "--limit", str(limit),
+         "--name", name, "--", *workload], stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+
+    def cleanup():
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)
+
+    stack.callback(cleanup)
+    _wait_for_snapshot(directory, gate)
+    return process
+
+
+def _labels(snapshot, key):
+    return [row["name"] for row in snapshot[key]]
+
+
+def test_cli_admits_in_fifo_order_among_eligible_tickets(tmp_path):
+    with ExitStack() as procs:
+        one = _start(procs, tmp_path, "one", 1, lambda s: _labels(s, "holders") == ["one"])
+        two = _start(procs, tmp_path, "two", 1, lambda s: _labels(s, "waiters") == ["two"])
+        three = _start(procs, tmp_path, "three", 2,
+                       lambda s: _labels(s, "holders") == ["one", "three"])
+        four = _start(procs, tmp_path, "four", 1,
+                      lambda s: _labels(s, "waiters") == ["two", "four"])
+        one.communicate(timeout=5)
+        three.communicate(timeout=5)
+        _wait_for_snapshot(tmp_path, lambda s: _labels(s, "holders") == ["two"])
+        assert four.poll() is None
+        two.communicate(timeout=5)
+        _wait_for_snapshot(tmp_path, lambda s: _labels(s, "holders") == ["four"])
+        four.communicate(timeout=5)
+        assert [job.returncode for job in (one, two, three, four)] == [7, 7, 7, 7]
+    assert cpu.status(tmp_path)["holders"] == cpu.status(tmp_path)["waiters"] == []
+
+
+def test_dead_ticket_is_ignored_and_does_not_block_waiters(tmp_path):
+    with ExitStack() as procs:
+        one = _start(procs, tmp_path, "one", 1, lambda s: _labels(s, "holders") == ["one"])
+        two = _start(procs, tmp_path, "two", 1, lambda s: _labels(s, "waiters") == ["two"])
+        dead_ticket = next((tmp_path / "waiting").glob("*.json"))
+        two.kill()
+        two.communicate(timeout=5)
+        assert cpu.status(tmp_path)["waiters"] == []
+        three = _start(procs, tmp_path, "three", 1, lambda s: _labels(s, "waiters") == ["three"])
+        one.communicate(timeout=5)
+        _wait_for_snapshot(tmp_path, lambda s: _labels(s, "holders") == ["three"])
+        three.communicate(timeout=5)
+        assert not dead_ticket.exists()
+
+
+def test_configured_capacity_bounds_low_level_and_cli_admission(tmp_path, capsys):
+    (tmp_path / "capacity.json").write_text('{"max_jobs": 1, "threads_per_job": 2}')
+    first = _try(tmp_path, 64)
+    try:
+        assert _try(tmp_path, 64) is None
+        status = ["cpu", "status", "--directory", str(tmp_path), "--json"]
+        assert main(status) == 0
+        assert json.loads(capsys.readouterr().out)["capacity"] == {
+            "max_jobs": 1, "threads_per_job": 2,
+        }
+        run = ["cpu", "run", "--directory", str(tmp_path)]
+        assert main([*run, "--limit", "2", "--", "unused"]) == 64
+        assert main([*run, "--threads", "3", "--", "unused"]) == 64
+    finally:
+        first.release()
+
+
+@pytest.mark.parametrize("payload", [
+    "broken", '{"max_jobs": 1}', '{"max_jobs": true, "threads_per_job": 1}',
+    '{"max_jobs": 1, "threads_per_job": 65}',
+])
+def test_invalid_capacity_blocks_admission(tmp_path, payload):
+    (tmp_path / "capacity.json").write_text(payload)
+    with pytest.raises(ValueError, match="capacity.json"):
+        _try(tmp_path)
+
+
+def test_run_applies_thread_defaults_and_preserves_smaller_settings(tmp_path, monkeypatch):
+    (tmp_path / "capacity.json").write_text('{"max_jobs": 2, "threads_per_job": 3}')
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "20")
+    program = ("import os; print(os.environ['OMP_NUM_THREADS'], "
+               "os.environ['OPENBLAS_NUM_THREADS'], os.environ['MKL_NUM_THREADS'])")
+    command = [sys.executable, "-c", program]
+    result = subprocess.run(
+        [sys.executable, "-c", "from pasar.cli import main; raise SystemExit(main())",
+         "cpu", "run", "--directory", str(tmp_path), "--", *command],
+        capture_output=True, text=True, timeout=8, check=True,
+    )
+    assert result.stdout == "1 3 3\n"
+
+
+def test_cli_reports_invalid_launch_without_holding_a_slot(tmp_path, capsys):
+    run = ["cpu", "run", "--directory", str(tmp_path)]
+    assert main(run) == 64
+    assert main([*run, "--", str(tmp_path / "missing-command")]) == 127
+    assert "missing-command" in capsys.readouterr().err
+    assert cpu.status(tmp_path)["holders"] == cpu.status(tmp_path)["waiters"] == []
