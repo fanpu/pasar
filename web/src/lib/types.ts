@@ -197,6 +197,8 @@ export interface CpuJobRow {
   cpu_pct: number | null;
   /** Why a queued job has not started, read from the queue alone; null otherwise. */
   blocked?: string | null;
+  /** Its bid when last seen waiting; tickets are admitted highest bid first. */
+  bid?: number | null;
 }
 
 export interface CpuSnapshot {
@@ -216,6 +218,7 @@ export interface ModalQueueJob {
   since: number | null;
   /** Waiters only: why it has not started, read from the account's queue alone. */
   blocked?: string;
+  bid?: number;
 }
 export interface ModalAccount {
   name: string;

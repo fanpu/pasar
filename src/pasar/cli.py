@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from pasar import cpu, cpu_setup, remote
+from pasar import cpu, cpu_setup, modal_accounts, remote
 from pasar.cloud.bundle import BundleError, snapshot_code
 from pasar.cloud.check import CloudCheckResult, check_targets
 from pasar.config import DEFAULT_ADDRESS, load_config
@@ -383,6 +383,20 @@ def build_parser() -> Parser:
     setup.add_argument("--limit", type=int, help="override recommended maximum jobs")
     setup.add_argument("--threads", type=int, help="override recommended threads per job")
 
+    queue_parser = sub.add_parser("queue", help="change waiting tickets in a CPU or Modal account queue")
+    queue_sub = queue_parser.add_subparsers(dest="queue_cmd", required=True)
+    qb = queue_sub.add_parser(
+        "bid", help="set the bid of waiting tickets; higher bids are admitted first, within every "
+                    "limit, and running jobs are never stopped")
+    qb.add_argument("bid", type=int)
+    which = qb.add_mutually_exclusive_group(required=True)
+    which.add_argument("--cpu", action="store_true", help="this machine's CPU queue")
+    which.add_argument("--modal", metavar="PROFILE", help="the queue of this Modal profile's account")
+    qb.add_argument("--directory", type=Path, help="CPU queue directory (default: the Pasar state directory)")
+    qb.add_argument("--project", help="tickets attributed to exactly this project")
+    qb.add_argument("--run", help="tickets for this run id; fails if it names runs in more than one project")
+    qb.add_argument("--ticket", help="one ticket, by file name or the token after its second dash")
+
     s = add("submit", "queue a job")
     s.add_argument("--time", required=True, help="estimated runtime, e.g. 2h30m")
     s.add_argument("--mem", help="share the GPU, reserving this much memory (e.g. 24G); omit for the whole GPU (recommended)")
@@ -742,6 +756,39 @@ def pull_remote(client: httpx.Client, args, out) -> int:
     return 0
 
 
+def run_queue(args: argparse.Namespace) -> int:
+    from pasar.cpu_history import _cpu_identity
+
+    if args.project is None and args.run is None and args.ticket is None:
+        raise ValueError("name the tickets with --project, --run or --ticket")
+    if args.cpu:
+        directory = (args.directory or cpu.default_directory()).expanduser()
+    else:
+        directory = modal_accounts.directory(args.modal)
+    matched = []
+    for row in cpu.status(directory)["waiters"]:
+        identity = _cpu_identity(row)
+        if (args.ticket is not None and args.ticket not in (row["ticket"], cpu.ticket_token(row["ticket"]))
+                or args.project is not None and identity["project"] != args.project
+                or args.run is not None and identity["run"] != args.run):
+            continue
+        matched.append((row, identity))
+    if not matched:
+        raise ValueError("no waiting ticket matches")
+    projects = {identity["project"] for _, identity in matched}
+    if args.run is not None and args.project is None and len(projects) > 1:
+        names = ", ".join(sorted(str(p) for p in projects))
+        raise ValueError(f"run {args.run} is waiting in more than one project ({names}); add --project")
+    cpu.set_bids(directory, {cpu.ticket_token(row["ticket"]): args.bid for row, _ in matched})
+    tokens = {cpu.ticket_token(row["ticket"]) for row, _ in matched}
+    for position, row in enumerate(cpu.status(directory)["waiters"], 1):
+        if cpu.ticket_token(row["ticket"]) in tokens:
+            identity = _cpu_identity(row)
+            label = " ".join(filter(None, (identity["project"], identity["run"] or identity["name"])))
+            print(f"#{position}  bid {row['bid']}  {label or row['ticket']}")
+    return 0
+
+
 def run_cpu(args: argparse.Namespace) -> int:
     directory = (args.directory or cpu.default_directory()).expanduser()
     if args.cpu_cmd == "setup":
@@ -778,7 +825,7 @@ def run_cpu(args: argparse.Namespace) -> int:
         print(f"running  slot {entry['slot']}  {label} (pid {entry.get('pid', '?')})")
     for entry in snapshot["waiters"]:
         label = entry.get("name") or entry.get("run") or "unnamed"
-        print(f"waiting  limit {entry['limit']}  {label} (pid {entry.get('pid', '?')})")
+        print(f"waiting  limit {entry['limit']}  bid {entry['bid']}  {label} (pid {entry.get('pid', '?')})")
     if not snapshot["holders"] and not snapshot["waiters"]:
         print("CPU queue is empty.")
     return 0
@@ -789,6 +836,12 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> i
         args = build_parser().parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
+    if args.cmd == "queue":
+        try:
+            return run_queue(args)
+        except (OSError, ValueError) as e:
+            print(f"pasar queue: {e}", file=sys.stderr)
+            return EX_USAGE if isinstance(e, ValueError) else EX_UNAVAILABLE
     if args.cmd == "cpu":
         try:
             return run_cpu(args)

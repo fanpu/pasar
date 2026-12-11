@@ -225,3 +225,40 @@ def test_cli_reports_invalid_launch_without_holding_a_slot(tmp_path, capsys):
     assert main([*run, "--", str(tmp_path / "missing-command")]) == 127
     assert "missing-command" in capsys.readouterr().err
     assert cpu.status(tmp_path)["holders"] == cpu.status(tmp_path)["waiters"] == []
+
+
+def test_bids_order_waiters_but_never_lift_a_limit(tmp_path, capsys):
+    def runs():
+        return [(w["run"], w["bid"]) for w in cpu.status(tmp_path)["waiters"]]
+
+    def first_eligible(held):  # as `cpu.run` admits
+        return next((path for path, limit, _ in cpu._waiting(tmp_path) if held < limit), None)
+
+    def bid(*argv):
+        return main(["queue", "bid", *argv, "--cpu", "--directory", str(tmp_path)])
+
+    with ExitStack() as stack:
+        stack.callback(_try(tmp_path, 2).release)
+        a = cpu._Ticket(tmp_path, 2, {"run": "R-1", "project": "alpha"})
+        b = cpu._Ticket(tmp_path, 1, {"run": "R-2", "project": "beta", "bid": 5000})
+        c = cpu._Ticket(tmp_path, 2, {"run": "R-3", "project": "beta"})
+        d = cpu._Ticket(tmp_path, 2, {"run": "R-1", "project": "beta"})
+        for ticket in (a, b, c, d):
+            stack.callback(ticket.release)
+        assert runs() == [("R-2", 5000), ("R-1", 1000), ("R-3", 1000), ("R-1", 1000)]
+        # R-2 outbids everyone but runs only on an empty pool, so the next ticket is admitted.
+        assert _try(tmp_path, 2, waiter_path=b.path, first_eligible=first_eligible) is None
+
+        assert bid("3000", "--project", "bet") == 64
+        assert bid("3000", "--run", "R-1") == 64
+        assert "more than one project" in capsys.readouterr().err
+        assert bid("3000", "--project", "beta", "--run", "R-1") == 0
+        # A client renaming its ticket's limit keeps the ticket's bid.
+        renamed = c.path.with_name(c.path.name.replace("-2-", "-1-", 1))
+        c.path.rename(renamed)
+        c.path = renamed
+        assert bid("4000", "--ticket", cpu.ticket_token(c.path.name)) == 0
+        assert runs() == [("R-2", 5000), ("R-3", 4000), ("R-1", 3000), ("R-1", 1000)]
+        lease = _try(tmp_path, 2, waiter_path=d.path, first_eligible=first_eligible)
+        assert lease is not None
+        stack.callback(lease.release)

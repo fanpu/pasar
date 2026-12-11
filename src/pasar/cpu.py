@@ -18,6 +18,8 @@ from pasar.admission import allocation_lock
 MAX_SLOTS = 64
 WAITER_IDLE_S = 15
 POLL_INTERVAL_S = 0.25
+DEFAULT_BID = 1000
+_BIDS = "bids.json"  # live bid changes, {ticket token: bid}; they win over a label's `bid`
 THREAD_VARIABLES = (
     "OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
     "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMEXPR_MAX_THREADS",
@@ -201,7 +203,65 @@ class _Ticket:
                 os.close(fd)
 
 
+def ticket_token(name: str) -> str:
+    """The part of a ticket's file name that stays the same when a client renames its limit."""
+    return name.split("-", 2)[2]
+
+
+def _is_bid(value) -> bool:
+    return type(value) is int and abs(value) < 2**62
+
+
+def _read_bids(directory: Path) -> dict[str, int]:
+    try:
+        value = json.loads((directory / _BIDS).read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+    return {k: v for k, v in value.items() if _is_bid(v)} if isinstance(value, dict) else {}
+
+
+def _bid(bids: Mapping[str, int], path: Path, label: dict) -> int:
+    if (bid := bids.get(ticket_token(path.name))) is not None:
+        return bid
+    return label["bid"] if _is_bid(label.get("bid")) else DEFAULT_BID
+
+
+def admission_order(directory: Path, paths: list[Path]) -> list[Path]:
+    """Ticket paths in admission order: highest bid first, ties in file name order. Bids only
+    order tickets; a ticket is still admitted only within its own limit and the pool's."""
+    bids = _read_bids(directory)
+
+    def label(path: Path) -> dict:
+        try:
+            with path.open("rb") as stream:
+                return _read_label(stream) if path.suffix == ".json" else {}
+        except OSError:
+            return {}
+
+    return sorted(paths, key=lambda path: (-_bid(bids, path, label(path)), path.name))
+
+
+def set_bids(directory: Path, updates: Mapping[str, int]) -> None:
+    """Record live bids by ticket token, dropping entries for tickets that have gone."""
+    if not all(_is_bid(bid) for bid in updates.values()):
+        raise ValueError("a bid must be an integer")
+    with allocation_lock(directory):
+        present = {ticket_token(p.name) for p in (directory / "waiting").glob("*-*-*")}
+        bids = {k: v for k, v in {**_read_bids(directory), **updates}.items() if k in present}
+        fd, path = tempfile.mkstemp(dir=directory, prefix=".bids-", suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(bids, stream)
+        os.replace(path, directory / _BIDS)
+
+
 def _waiting(directory: Path, *, cleanup: bool = False) -> Iterator[tuple[Path, int, dict]]:
+    """Live tickets in admission order (see `admission_order`)."""
+    bids = _read_bids(directory)
+    live = list(_scan(directory, cleanup=cleanup))
+    yield from sorted(live, key=lambda row: (-_bid(bids, row[0], row[2]), row[0].name))
+
+
+def _scan(directory: Path, *, cleanup: bool) -> Iterator[tuple[Path, int, dict]]:
     now = time.time()
     for path in sorted((directory / "waiting").glob("*")):
         parts = path.name.split("-", 2)
@@ -243,8 +303,9 @@ def status(directory: Path) -> dict:
                     fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
                     holders.append({**_read_label(stream), "slot": index})
+        bids = _read_bids(directory)
         waiters = [
-            {**label, "ticket": path.name, "limit": limit}
+            {**label, "ticket": path.name, "limit": limit, "bid": _bid(bids, path, label)}
             for path, limit, label in _waiting(directory)
         ]
     return {**snapshot, "holders": holders, "waiters": waiters}

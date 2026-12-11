@@ -192,7 +192,7 @@ class CpuRecorder:
                     record = self._new(key, "queued")
                     record["queued_at"] = _number(row.get("queued_at")) or now
                 self._update(record, row)
-                record["position"] = position
+                record["position"], record["bid"] = position, row.get("bid")
                 seen.add(key)
             for record in active.values():
                 if record["key"] not in seen:
@@ -243,6 +243,7 @@ class CpuRecorder:
                 "queued_at": r["queued_at"], "started_at": r["started_at"],
                 "ended_at": r["ended_at"], "est_runtime": r.get("est_runtime"),
                 "est_kind": r.get("est_kind"), "cpu_pct": self._cpu.get(r["id"]),
+                "bid": r.get("bid"),
             } for r in self._jobs]
 
     def record(self, job_id: int) -> dict | None:

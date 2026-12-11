@@ -46,6 +46,13 @@ job and a copy of the repository to another machine, and `--on any` picks one wi
 Combine it with `--cpu` for CPU work. The job's id names the machine (`spark·12`, `mini·c3`).
 `pasar pull MACHINE·ID` copies its working directory back after it ends.
 
+Waiting tickets in the CPU queue and in each Modal account's queue are admitted highest bid
+first, then in arrival order. A ticket without a bid counts as 1000. A ticket's client can set
+`bid` in its label, and `pasar queue bid 3000 --cpu --project NAME` (or `--modal PROFILE`,
+`--run ID`, `--ticket TOKEN`) changes the bid of tickets already waiting. Bids never stop a
+running job and never lift a ticket's own limit or the pool's. `--project` matches the
+ticket's project exactly, and `--run` refuses a run id waiting in more than one project.
+
 ## Submitting a job
 
     pasar submit [options] -- <command...>

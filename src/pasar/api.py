@@ -773,7 +773,8 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
             reasons = _wait_reasons(len(snapshot["holders"]), limit, [limit] * len(waiters))
             return {"name": name, "aliases": aliases, "limit": limit,
                     "holders": [_modal_identity(row) for row in snapshot["holders"]],
-                    "waiters": [{**w, "blocked": r} for w, r in zip(waiters, reasons)]}
+                    "waiters": [{**w, "bid": raw["bid"], "blocked": r}
+                                for w, raw, r in zip(waiters, snapshot["waiters"], reasons)]}
 
         try:
             known = modal_accounts.accounts()

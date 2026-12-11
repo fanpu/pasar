@@ -60,7 +60,7 @@ export function cpuJobs(snap: CpuSnapshot | null, now: number): JobView[] {
       id: cpuJobId(r), name: r.name || r.run || "unlabelled job",
       // Only the lease's release is seen, not how the command exited.
       state: r.state === "ended" ? "completed" : r.state,
-      reason: null, summary: "", stop_requested: null, bid: 0, command: "", cwd: "",
+      reason: null, summary: "", stop_requested: null, bid: r.bid ?? 1000, command: "", cwd: "",
       note: [r.name && r.run !== r.name ? r.run : null, r.question].filter(Boolean).join(" · "), tags: [], submitter: r.project ?? "",
       git_commit: null, mode: "shared", mem_request: null, limit: 0, usage: null, over_limit: false,
       peak: 0, est_runtime: est, run_time: runTime, remaining: Math.max(0, est - runTime),

@@ -300,7 +300,7 @@
       </div>
     </td>
     <td><span class="statecell"><StatePill {job} />{@render cloudBadge(job)}</span></td>
-    <td>{#if job.cpu}<span class="small faint">–</span>{:else}<span class="bid" class:hi={job.bid > 1000}>★ {job.bid}</span>{/if}</td>
+    <td>{#if job.cpu && isLive(job)}<span class="small faint">–</span>{:else}<span class="bid" class:hi={job.bid > 1000}>★ {job.bid}</span>{/if}</td>
     <td>
       {#if job.cpu}
         <div class="meter">
@@ -370,7 +370,7 @@
         <div class="card-head">
           <b>{job.name}</b>
           <span class="spacer"></span>
-          {#if !job.cpu}<span class="bid" class:hi={job.bid > 1000}>★ {job.bid}</span>{/if}
+          {#if !job.cpu || !isLive(job)}<span class="bid" class:hi={job.bid > 1000}>★ {job.bid}</span>{/if}
         </div>
         {#if job.tags.length > 0}
           <div class="jtags card-tags">

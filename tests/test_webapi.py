@@ -185,7 +185,7 @@ def test_cpu_api_projects_live_locks_and_ticket_order(daemon, tmp_path, monkeypa
     job = {"slot": None, "position": None, "limit": None, "threads": None, "queued_at": None,
            "started_at": None, "ended_at": None, "est_runtime": None, "est_kind": None,
            "cpu_pct": None, "question": None, "origin": None, "logs": False,
-           "blocked": None}
+           "blocked": None, "bid": None}
     with ExitStack() as stack:
         holder = cpu.try_acquire(
             directory, 1, {**private, "name": "train", "run": "run-1", "project": "demo-project",
@@ -206,7 +206,7 @@ def test_cpu_api_projects_live_locks_and_ticket_order(daemon, tmp_path, monkeypa
              "started_at": holder_row["acquired_at"], "est_runtime": 600, "est_kind": "estimate"},
             {**job, "id": 2, "name": None, "run": "run-2", "project": "example",
              "state": "queued", "position": 1, "limit": 1, "queued_at": ticket_row["queued_at"],
-             "est_runtime": 900, "est_kind": "timeout", "blocked": "no slot free, 1/1 running"},
+             "est_runtime": 900, "est_kind": "timeout", "blocked": "no slot free, 1/1 running", "bid": 1000},
         ]
         ticket.release()
         assert [j["state"] for j in client.get("/api/cpu").json()["jobs"]] == ["running", "ended"]

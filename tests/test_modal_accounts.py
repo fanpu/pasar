@@ -71,7 +71,7 @@ def test_eleven_launches_on_two_aliases_run_ten_and_the_eleventh_waits(make, rep
     account = next(a for a in queue if a["name"] == "p1")
     assert account["aliases"] == ["p2"] and account["limit"] == 10
     assert len(account["holders"]) == 10 and len(account["waiters"]) == 1
-    assert set(account["waiters"][0]) == {"name", "project", "source", "since", "blocked"}
+    assert set(account["waiters"][0]) == {"name", "project", "source", "since", "bid", "blocked"}
     assert account["waiters"][0]["source"] in ("pasar:a", "pasar:b")
     assert account["waiters"][0]["blocked"] == "no slot free, 10/10 running"
 

@@ -2387,7 +2387,7 @@ class Daemon:
     def _modal_label(job: Job, target: CloudTarget, since: float) -> dict:
         return {"client": "pasar", "name": job.spec.name or f"job {job.id}",
                 "project": Path(job.spec.cwd).name, "source": f"pasar:{target.name}",
-                "since": since, "job": job.id}
+                "since": since, "job": job.id, "bid": job.spec.bid}
 
     def _hold_modal_leases(self) -> set[Path]:
         """Release the account leases of Modal jobs that have ended and take them again for live

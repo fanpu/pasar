@@ -32,6 +32,7 @@
         {#if job.place}<span class="small faint">{job.place}</span>{/if}
         {#if job.machine}<span class="mtag">{job.machine}</span>{/if}
         <span class="jname">{job.name}</span>
+        {#if job.bid !== undefined && job.bid !== 1000}<span class="small">★ {job.bid}</span>{/if}
         {#if job.why}<span class="small warn">{job.why}</span>{/if}
         <span class="small dim ctx">{[job.project, job.source].filter(Boolean).join(" · ")}</span>
         <span class="spacer"></span>
