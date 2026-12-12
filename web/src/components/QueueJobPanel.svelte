@@ -44,8 +44,10 @@
     : modal?.state ?? (end != null ? "ended" : queued ? "queued" : "running"));
   const waiting = $derived(queued && start == null);
   const metrics = $derived(Object.entries(detail?.metrics ?? {}).filter(([, p]) => p.length)
-    .sort(([a], [b]) => Number(/loss/i.test(b)) - Number(/loss/i.test(a))));
-  let allMetrics = $state(false);
+    .sort(([a, ap], [b, bp]) => Number(/loss/i.test(b)) - Number(/loss/i.test(a)) || bp.length - ap.length));
+  let query = $state("");
+  let limit = $state(6);
+  const filtered = $derived(metrics.filter(([label]) => label.toLowerCase().includes(query.trim().toLowerCase())));
   let heading = $state<HTMLHeadingElement>();
   let log = $state<HTMLPreElement>();
   let follow = $state(true);
@@ -118,8 +120,13 @@
     <h3>Metrics</h3>
     {#if detail.metrics_truncated}<p class="small dim">Showing recent metrics.</p>{/if}
     {#if metrics.length}
+      {#if metrics.length > 6 || query}
+        <input type="search" class="search" aria-label="Search metrics" placeholder={`Search ${metrics.length} metrics`}
+          bind:value={query} oninput={() => limit = 6} />
+        {#if !filtered.length}<p class="dim">No matching metrics.</p>{/if}
+      {/if}
       <div class="charts">
-        {#each metrics.slice(0, allMetrics ? metrics.length : 6) as [label, points], i (label)}
+        {#each filtered.slice(0, limit) as [label, points], i (label)}
           {#if points.length === 1}
             {@render fact(label, metric(points[0][1]), `Step ${points[0][0]}`)}
           {:else}
@@ -128,10 +135,13 @@
           {/if}
         {/each}
       </div>
-      {#if metrics.length > 6}
-        <button class="btn" type="button" onclick={() => allMetrics = !allMetrics}>
-          {allMetrics ? "Show fewer" : `Show all ${metrics.length} metrics`}
+      {#if filtered.length > limit}
+        <button class="btn" type="button" onclick={() => limit += 12}>
+          Show {Math.min(12, filtered.length - limit)} more
         </button>
+      {/if}
+      {#if limit > 6 && filtered.length > 6}
+        <button class="btn" type="button" onclick={() => limit = 6}>Show fewer</button>
       {/if}
     {:else}
       <p class="dim">{waiting ? "This job hasn’t started." : "No metrics recorded."}</p>
@@ -160,6 +170,7 @@
 
 <style>
   .drawer { overflow-wrap: anywhere; }
+  .search { font: inherit; width: 100%; margin: 0 0 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; }
   .dhead .x { flex: none; }
   .log { height: auto; max-height: 55vh; overflow: auto; }
   h3 { margin: 20px 0 6px; font-size: 15px; font-weight: 900; }

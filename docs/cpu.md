@@ -44,7 +44,7 @@ Label the queue entry with the matching project name and run ID. For `R-123`, Pa
 `runs/R-123/` under the registered directory. For `P-123`, it reads `pilots/out/P-123/`.
 Pasar reads the last 32 KiB each of `stdout.log` and `stderr.log` and up to the last 4 MiB
 of `metrics.jsonl`. Each metric line uses the form `{"name":"loss","step":42,"value":0.8}`.
-The panel plots up to 64 series with up to 500 points each. If a Modal job has a `modal.json`
+Search by name to find a metric. Each curve shows up to 500 points. If a Modal job has a `modal.json`
 receipt, its `remote_started_at` and `remote_ended_at` values give the execution interval in
 Unix seconds.
 

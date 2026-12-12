@@ -21,7 +21,8 @@ def test_detail_requires_known_job_and_uses_its_own_project(tmp_path, monkeypatc
         (folder / "stdout.log").write_text(name)
         with registry.open("a") as stream:
             stream.write(f'[projects.{name}]\npath = "{tmp_path / name}"\n')
-    (folder / "metrics.jsonl").write_text('{"step":1,"name":"loss","value":0.8}\n'
+    counters = "".join(f'{{"step":1,"name":"counter_{i}","value":1}}\n' for i in range(70))
+    (folder / "metrics.jsonl").write_text(counters + '{"step":1,"name":"loss","value":0.8}\n'
                                           '{"step":2,"name":"loss","value":NaN}\n{"step":')
     (folder / "modal.json").write_text('{"remote_started_at":810,"remote_ended_at":940}')
     (folder / "stderr.log").symlink_to(registry)
@@ -31,7 +32,7 @@ def test_detail_requires_known_job_and_uses_its_own_project(tmp_path, monkeypatc
     monkeypatch.setenv("PASAR_PROJECTS_FILE", str(registry))
     assert client.get(url.replace("two", "one")).status_code == 404
     detail = client.get(url).json()
-    assert detail["metrics"] == {"loss": [[1, 0.8]]}
+    assert len(detail["metrics"]) == 71 and detail["metrics"]["loss"] == [[1, 0.8]]
     assert detail["logs"].endswith("two") and "projects" not in detail["logs"]
     assert (detail["started_at"], detail["ended_at"]) == (810, 940)
     assert client.get(f"/api/cpu/jobs/{cpu_id}/detail").json()["logs"].endswith("one")

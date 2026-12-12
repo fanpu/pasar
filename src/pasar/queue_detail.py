@@ -66,8 +66,7 @@ def _metrics(data: bytes) -> dict:
         if (not isinstance(name, str) or not name or len(name) > 120 or not name.isprintable()
                 or type(step) is not int or abs(step) >= 2**53 or not _number(value)):
             continue
-        if name in series or len(series) < 64:
-            series.setdefault(name, []).append((step, value))
+        series.setdefault(name, []).append((step, value))
     # Keep both endpoints, including the last reported value, on long curves.
     return {name: pts if len(pts) <= 500 else [pts[i * (len(pts) - 1) // 499] for i in range(500)]
             for name, pts in series.items()}
