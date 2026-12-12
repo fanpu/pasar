@@ -243,6 +243,7 @@ def test_run_applies_thread_defaults_and_labels_the_lease(tmp_path, monkeypatch)
     (tmp_path / "capacity.json").write_text('{"max_jobs": 2, "threads_per_job": 3}')
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     monkeypatch.setenv("OPENBLAS_NUM_THREADS", "20")
+    monkeypatch.delenv("MKL_NUM_THREADS", raising=False)
     program = ("import os, sys; print(os.environ['OMP_NUM_THREADS'], "
                "os.environ['OPENBLAS_NUM_THREADS'], os.environ['MKL_NUM_THREADS']); "
                "print(open(sys.argv[1]).read())")
