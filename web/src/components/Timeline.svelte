@@ -3,7 +3,7 @@
   import { GIB, fmtGib } from "../lib/format";
   import { money } from "../lib/cloud";
   import { jobColor, mutedJobColor } from "../lib/colors";
-  import { cloudLanes, cpuLane, modalLanes, type Lane, type LaneBar } from "../lib/lanes";
+  import { cloudLanes, cpuLane, type Lane, type LaneBar } from "../lib/lanes";
   import { jobLabel } from "../lib/cpujobs";
   import { jobKey } from "../lib/cluster";
   import { mascot } from "../lib/mascot.svelte";
@@ -30,7 +30,7 @@
     // each GPU machine gets its own memory chart and each machine its own CPU lane. Jobs then
     // carry their `machine`. `pool` is null on a machine without a GPU.
     machines?: { name: string; self: boolean; pool: number | null; cpuSlots: number }[];
-    // Modal account queues: each account with a job running gets a lane of its holders.
+    // Modal slot holders share a lane with Pasar attempts on the same account.
     modal?: ModalQueueSnapshot | null;
   }
   let { jobs, pool, now, onopen, dim, cpuSlots = 0, gpuChart = true, machines, modal = null }: Props = $props();
@@ -310,7 +310,7 @@
       const lane = cpuLane(mine, h.cpuSlots, now, t0, t1, h.name ? `${h.name} · CPU` : "CPU");
       return lane ? [lane] : [];
     });
-    return [...cpu, ...cloudLanes(cloudShown, now, t0, t1), ...modalLanes(modal, now, t0, t1)];
+    return [...cpu, ...cloudLanes(cloudShown, now, t0, t1, modal)];
   });
 
   // Each lane: a header line naming the account, then one row per attempt running at once.
@@ -327,7 +327,7 @@
     });
   });
   const svgHeight = $derived(laneBoxes.length ? laneBoxes[laneBoxes.length - 1].bottom + 2 : chartsHeight);
-  const isEmpty = $derived(charts.every((c) => c.blocks.length === 0) && (charts.length > 0 || lanes.length === 0));
+  const isEmpty = $derived(lanes.length === 0 && charts.every((c) => c.blocks.length === 0));
   const ticks = $derived(timeTicks(t0, t1, width));
   const step = $derived(tickStep(t0, t1, width));
 
@@ -526,7 +526,7 @@
               {@const c = lane.color ?? "#3b8fd9"}
               {@const clipId = `tl-mclip-${uid}-${li}-${bi}`}
               <g class="mblk">
-                <title>{[m.name, m.run && m.run !== m.name ? m.run : null, m.project, m.source].filter(Boolean).join(" · ")}{"\n"}{m.since === null ? "running" : `running since ${when(m.since, now)}`}</title>
+                <title>{[m.name, m.run && m.run !== m.name ? m.run : null, m.project, m.source, m.machine].filter(Boolean).join(" · ")}{"\n"}{m.since === null ? "running" : `running since ${when(m.since, now)}`}</title>
                 <rect x={X} y={Y} width={w} height={ROW_H} rx={Math.min(7, w / 3)} fill="{c}2e" stroke={c} stroke-width="1.5" />
                 <rect x={X} y={Y} width={Math.min(4, w)} height={ROW_H} rx="2" fill={c} />
                 {#if w > 40}
@@ -592,8 +592,8 @@
     <span><svg width="22" height="12"><rect x="1" y="1" width="20" height="10" rx="4" fill="#fff" stroke="#8a63d2" stroke-width="1.5" stroke-dasharray="3 2" /></svg>projected</span>
     <span><svg width="22" height="12"><rect x="1" y="1" width="20" height="10" rx="4" fill="#8a63d217" stroke="#8a63d266" stroke-width="1.5" /></svg>finished</span>
     <span><svg width="10" height="14"><rect x="4" y="0" width="2" height="14" fill="#ff8fab" /></svg>now</span>
-    {#if laneBoxes.some((b) => b.lane.kind === "cloud")}
-      <span><svg width="22" height="12"><rect x="1" y="1" width="20" height="10" rx="4" fill="#fff" stroke="#5b9bd5" stroke-width="1.5" stroke-dasharray="3 2" /><rect x="1" y="1" width="9" height="10" rx="3" fill="#5b9bd52e" stroke="#5b9bd5" stroke-width="1.5" /></svg>cloud: run so far, then approved time</span>
+    {#if lanes.some((lane) => lane.kind !== "cpu" && lane.bars.some((bar) => bar.until !== null))}
+      <span><svg width="22" height="12"><rect x="1" y="1" width="20" height="10" rx="4" fill="#fff" stroke="#5b9bd5" stroke-width="1.5" stroke-dasharray="3 2" /><rect x="1" y="1" width="9" height="10" rx="3" fill="#5b9bd52e" stroke="#5b9bd5" stroke-width="1.5" /></svg>run so far, then approved time</span>
     {/if}
     <span class="hint mouse">drag or A/D to move · W/S or ctrl + scroll to zoom</span>
     <span class="hint touch">drag to move · pinch to zoom</span>
@@ -639,6 +639,7 @@
   .blklabel { font-size: 12px; font-weight: 800; fill: var(--ink); }
   .blklabel.past { fill: var(--ink-2); }
   .blksub { font-size: 11px; font-weight: 700; fill: var(--ink-2); }
+  .nowline, .nowdot { pointer-events: none; }
   .nowline { stroke: var(--accent); stroke-width: 2; }
   .laneic { fill: var(--cloud-ic); }
   .laneic.cpu { fill: var(--ink-3); }

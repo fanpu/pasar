@@ -217,6 +217,24 @@ describe("Timeline cloud lanes", () => {
     expect(onopen).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps one clickable Pasar attempt alongside an external run on the same Modal account", async () => {
+    const onopen = vi.fn();
+    const holder = { name: "far-away", project: "demo", since: NOW - 1800 };
+    const modal = { accounts: [{ name: "shared", aliases: [], targets: ["modal-b"], limit: 10, waiters: [],
+      holders: [{ ...holder, source: "pasar:modal-b", pasar_job_id: 43 }, { ...holder, source: "external" }] }] };
+    const { container } = render(Timeline, { jobs: [running], modal, pool: 105 * GIB, now: NOW, onopen });
+    expect(screen.queryByText("Nothing scheduled.")).toBeNull();
+    expect(container.querySelectorAll("g.lane")).toHaveLength(1);
+    const lane = container.querySelector('g[data-lane="Modal · shared"]')!;
+    expect(lane.querySelector(".lanename")).toHaveTextContent("2/10 running");
+    expect(lane.querySelectorAll("g.mblk")).toHaveLength(1);
+    expect(lane.querySelector("g.mblk title")).toHaveTextContent("external");
+    const bar = screen.getByRole("button", { name: /#43 far-away on Modal · shared/ });
+    expect(bar.querySelector('[stroke-dasharray="5 3"]')).toBeInTheDocument();
+    await fireEvent.click(bar);
+    expect(onopen).toHaveBeenCalledWith(43);
+  });
+
   it("shows the job, account, state and cost on hover", async () => {
     render(Timeline, { jobs: [running], pool: 105 * GIB, now: NOW, onopen: () => {} });
     await fireEvent.mouseMove(screen.getByRole("button", { name: /#43 far-away/ }), { clientX: 100, clientY: 300 });

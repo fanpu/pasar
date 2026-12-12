@@ -570,10 +570,16 @@ def _modal_identity(row: dict) -> dict:
     source = row.get("source") or row.get("client") or labels["project"]
     since = row.get("since")
     shown = _job_labels.get(labels["project"], labels["run"]) or {}
-    return {"name": shown.get("name") or labels["name"] or labels["run"], "run": labels["run"],
-            "note": shown.get("note"), "project": labels["project"],
-            "source": source if isinstance(source, str) else None,
-            "since": since if isinstance(since, int | float) and not isinstance(since, bool) else None}
+    identity = {"name": shown.get("name") or labels["name"] or labels["run"], "run": labels["run"],
+                "note": shown.get("note"), "project": labels["project"],
+                "source": source if isinstance(source, str) else None,
+                "since": since if isinstance(since, int | float) and not isinstance(since, bool) else None}
+    job = row.get("job")
+    if (row.get("client") == "pasar" and isinstance(source, str)
+            and source.startswith("pasar:") and source.removeprefix("pasar:").strip()
+            and type(job) is int and job > 0):
+        identity["pasar_job_id"] = job
+    return identity
 
 
 def _wait_reasons(held: int, slots: int, limits: list[int]) -> list[str]:
@@ -820,24 +826,27 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         """Each Modal account's shared running-job cap: who holds a lease and who waits."""
         limit = modal_accounts.LIMIT
 
-        def account_row(key: str, name: str, aliases: list[str]) -> dict:
-            snapshot = modal_accounts.status(modal_accounts.state_directory() / key)
+        def account_row(account: modal_accounts.Account) -> dict:
+            snapshot = modal_accounts.status(modal_accounts.state_directory() / account.key)
             waiters = [_modal_identity(row) for row in snapshot["waiters"]]
             reasons = _wait_reasons(len(snapshot["holders"]), limit, [limit] * len(waiters))
-            return {"name": name, "aliases": aliases, "limit": limit,
+            name = account.profiles[0] if account.profiles else f"unknown account {account.key[:6]}"
+            return {"name": name, "aliases": account.profiles[1:], "limit": limit,
+                    "targets": account.targets,
                     "holders": [_modal_identity(row) for row in snapshot["holders"]],
                     "waiters": [{**w, "bid": raw["bid"], "blocked": r}
                                 for w, raw, r in zip(waiters, snapshot["waiters"], reasons)]}
 
         try:
-            known = modal_accounts.accounts()
-            rows = [account_row(a.key, a.profiles[0], a.profiles[1:]) for a in known]
+            known = modal_accounts.accounts({name: t.profile for name, t in cfg.clouds.items()
+                                             if t.provider == "modal"})
+            rows = [account_row(a) for a in known]
             # Queues for an account no longer in ~/.modal.toml, or written by an older launcher.
             keys = {a.key for a in known}
             state = modal_accounts.state_directory()
             for path in sorted(state.iterdir()) if state.is_dir() else []:
                 if path.is_dir() and path.name not in keys:
-                    other = account_row(path.name, f"unknown account {path.name[:6]}", [])
+                    other = account_row(modal_accounts.Account(path.name, []))
                     if other["holders"] or other["waiters"]:
                         rows.append(other)
         except (OSError, ValueError):

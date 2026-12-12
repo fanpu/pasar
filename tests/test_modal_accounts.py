@@ -1,5 +1,7 @@
 """One running-job cap per Modal account, however many profiles and targets point at it."""
 
+from unittest.mock import patch
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -23,6 +25,9 @@ def modal_toml(tmp_path, monkeypatch):
                     f'[p2]\ntoken_id = "{TOKEN_ID}"\ntoken_secret = "as-fake-2"\n'
                     '[other]\ntoken_id = "ak-fake-other"\ntoken_secret = "as-fake-3"\n')
     monkeypatch.setenv("MODAL_CONFIG_PATH", str(path))
+    monkeypatch.delenv("MODAL_PROFILE", raising=False)
+    monkeypatch.delenv("MODAL_TOKEN_ID", raising=False)
+    return path
 
 
 @pytest.fixture
@@ -66,12 +71,17 @@ def test_eleven_launches_on_two_aliases_run_ten_and_the_eleventh_waits(make, rep
     [waiting] = [i for i in ids if daemon.job(i).state == State.QUEUED]
     assert daemon.cloud_decisions[daemon.job(waiting).spec.target].blocked[waiting] == "concurrency"
 
-    queue = TestClient(create_cpu_app(daemon.cfg, allowed_hosts=["testserver"])).get(
-        "/api/modal-queue").json()["accounts"]
+    client = TestClient(create_cpu_app(daemon.cfg, allowed_hosts=["testserver"]))
+    queue = client.get("/api/modal-queue").json()["accounts"]
+    assert client.get("/api/cluster").json()["machines"][0]["modal"]["accounts"] == queue
     account = next(a for a in queue if a["name"] == "p1")
     assert account["aliases"] == ["p2"] and account["limit"] == 10
+    assert account["targets"] == ["a", "b"]
     assert len(account["holders"]) == 10 and len(account["waiters"]) == 1
-    assert set(account["waiters"][0]) == {"name", "run", "note", "project", "source", "since", "bid", "blocked"}
+    assert {h["pasar_job_id"] for h in account["holders"]} == set(ids) - {waiting}
+    assert set(account["waiters"][0]) == {"name", "run", "note", "project", "source", "since",
+                                          "bid", "blocked", "pasar_job_id"}
+    assert account["waiters"][0]["pasar_job_id"] == waiting
     assert account["waiters"][0]["source"] in ("pasar:a", "pasar:b")
     assert account["waiters"][0]["blocked"] == "no slot free, 10/10 running"
 
@@ -81,6 +91,66 @@ def test_eleven_launches_on_two_aliases_run_ten_and_the_eleventh_waits(make, rep
     assert daemon.job(done).state == State.COMPLETED
     assert daemon.job(waiting).state == State.RUNNING
     assert len(modal_accounts.status(modal_accounts.directory("p1"))["holders"]) == 10
+
+
+def test_only_pasar_can_label_a_job_id():
+    directory = modal_accounts.directory("p1")
+    label = {"client": "pasar", "source": "pasar:a", "job": 4, "pasar_job_id": 5, "key": "hidden"}
+    invalid = [{"client": "other"}, {"client": None}, {"source": "other:a"},
+               {"source": "pasar:"}, {"source": "pasar: "}, {"source": None}, {"source": 4},
+               *({"job": job} for job in (None, "4", 4.0, True, 0, -1))]
+    tickets = [modal_accounts.ticket(directory, {**label, **change}) for change in invalid]
+    try:
+        client = TestClient(create_cpu_app(Config(), allowed_hosts=["testserver"]))
+        response = client.get("/api/modal-queue")
+        assert len(response.json()["accounts"][0]["waiters"]) == len(invalid)
+        assert "pasar_job_id" not in response.text and "hidden" not in response.text
+    finally:
+        for ticket in tickets:
+            ticket.release()
+
+
+def test_idle_targets_follow_profile_aliases_and_default_precedence(modal_toml, monkeypatch):
+    modal_toml.write_text(modal_toml.read_text() + 'active = true\n[broken]\ntoken_id = "bad"\n')
+    profiles = {"a": "p2", "b": "p1", "c": "other", "auto": "", "auto2": "",
+                "missing": "gone", "invalid": [], "broken": "broken"}
+    cfg = Config(clouds={n: CloudTarget(n, "modal", 1, 1, p) for n, p in profiles.items()})
+    cfg.clouds["fake"] = CloudTarget("fake", "fake", 1, 1, "p1")
+    client = TestClient(create_cpu_app(cfg, allowed_hosts=["testserver"]))
+
+    def targets():
+        with patch.object(modal_accounts, "_profiles", wraps=modal_accounts._profiles) as read:
+            response = client.get("/api/modal-queue")
+            read.assert_called_once()
+        for private in (TOKEN_ID, "as-fake", modal_accounts.account_key(TOKEN_ID)):
+            assert private not in response.text
+        return {a["name"]: a["targets"] for a in response.json()["accounts"]}
+
+    assert targets() == {"p1": ["a", "b"], "other": ["c", "auto", "auto2"], "broken": []}
+    monkeypatch.setenv("MODAL_PROFILE", "p2")
+    assert targets()["p1"] == ["a", "b", "auto", "auto2"]
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-fake-other")
+    assert targets()["other"] == ["c", "auto", "auto2"]
+
+
+def test_unresolved_defaults_and_unreadable_profiles_leave_the_queue_available(modal_toml, monkeypatch):
+    cfg = Config(clouds={"auto": CloudTarget("auto", "modal", 1, 1)})
+    client = TestClient(create_cpu_app(cfg, allowed_hosts=["testserver"]))
+
+    def accounts():
+        return client.get("/api/modal-queue").json()["accounts"]
+
+    assert all(a["targets"] == [] for a in accounts())  # No active profile.
+    modal_toml.write_text('[p1]\ntoken_id = "id"\ntoken_secret = "secret"\n')
+    assert accounts()[0]["targets"] == ["auto"]  # Only profile.
+    modal_toml.write_text("[bad")
+    assert accounts() == []
+    modal_toml.unlink()
+    assert accounts() == []
+    monkeypatch.setenv("MODAL_TOKEN_ID", TOKEN_ID)
+    [default] = accounts()
+    assert default["name"] == f"unknown account {modal_accounts.account_key(TOKEN_ID)[:6]}"
+    assert default["targets"] == ["auto"]
 
 
 def test_a_restarted_daemon_retakes_leases_before_launching_more(make, repo):  # noqa: F811

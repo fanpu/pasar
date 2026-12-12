@@ -20,21 +20,36 @@ export function onMachine(jobs: JobView[], machine: string, peer: boolean, stale
   return jobs.map((j) => ({ ...j, machine, peer, stale }));
 }
 
+export function targetKey(target: string, machine?: string): string {
+  return machine ? `${machine}:${target}` : target;
+}
+
+/** Older servers supplied only profile names and the target in the lease's source. */
+export function modalTargets(account: ModalAccount): string[] {
+  if (account.targets) return account.targets;
+  const targets = [account.name, ...account.aliases];
+  for (const h of account.holders) {
+    if (h.source?.startsWith("pasar:")) targets.push(h.source.slice(6));
+  }
+  return targets;
+}
+
 /** One Modal accounts list from every machine that reports one. Accounts with the same name share
- * one cap, so their holders and waiters are combined. Each job names its machine only when more
- * than one machine reports accounts. */
+ * one cap, so their holders and waiters are combined. Keep job ids and targets scoped to the reporting
+ * machine even when only one of the machines has a Modal queue. */
 export function mergeModal(reports: { machine: string; snapshot: ModalQueueSnapshot | null }[]): ModalQueueSnapshot | null {
   const withAccounts = reports.filter((r) => r.snapshot && r.snapshot.accounts.length > 0);
   if (withAccounts.length === 0) return reports.some((r) => r.snapshot) ? { accounts: [] } : null;
-  const named = withAccounts.length > 1;
   const byName = new Map<string, ModalAccount>();
   for (const { machine, snapshot } of withAccounts) {
     for (const a of snapshot!.accounts) {
-      const tag = <T extends object>(rows: T[]) => (named ? rows.map((r) => ({ ...r, machine })) : rows);
+      const tag = <T extends object>(rows: T[]) => rows.map((r) => ({ ...r, machine }));
+      const targets = modalTargets(a).map((t) => targetKey(t, machine));
       const seen = byName.get(a.name);
       if (!seen) {
-        byName.set(a.name, { ...a, holders: tag(a.holders), waiters: tag(a.waiters) });
+        byName.set(a.name, { ...a, targets, holders: tag(a.holders), waiters: tag(a.waiters) });
       } else {
+        seen.targets = [...(seen.targets ?? []), ...targets];
         seen.holders = [...seen.holders, ...tag(a.holders)];
         seen.waiters = [...seen.waiters, ...tag(a.waiters)];
         seen.aliases = [...new Set([...seen.aliases, ...a.aliases])];

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { mergeModal } from "../lib/cluster";
+import type { ModalAccount } from "../lib/types";
 import { cloudLanes } from "../lib/lanes";
 import { job, NOW } from "./fixtures";
 import { cloudJobView } from "./fixtures/cloud";
@@ -92,5 +94,79 @@ describe("cloudLanes", () => {
     const run = cloudJobView({ id: 1, state: "running", spans: [[NOW - 600, null, null]] }, { approved_seconds: 7200 });
     expect(cloudLanes([run], NOW, NOW + 1800, NOW + 3600)).toHaveLength(1);
     expect(cloudLanes([run], NOW, NOW + 7000, NOW + 9000)).toEqual([]);
+  });
+});
+
+describe("Modal account lanes", () => {
+  const lease = { name: "train", project: "demo", source: "pasar:fast", since: NOW - 100, pasar_job_id: 7 };
+  const other = { name: "train", project: "demo", source: "external", since: NOW - 100 };
+  const account: ModalAccount = {
+    name: "primary", aliases: ["alternate"], targets: ["fast", "slow"], limit: 10,
+    holders: [lease, other], waiters: [other],
+  };
+  const run = cloudJobView({ id: 7, name: "train", state: "running",
+    spans: [[NOW - 500, NOW - 300, "paused"], [NOW - 100, null, null]] },
+    { target: "fast", approved_seconds: 600 });
+  const ended = cloudJobView({ id: 8, state: "completed", spans: [[NOW - 800, NOW - 600, "completed"]] },
+    { target: "slow" });
+
+  it("packs two targets and a same-name external run together, counting the Pasar lease once", () => {
+    const lanes = cloudLanes([run, ended], NOW, T0, T1, { accounts: [account] });
+    expect(lanes).toHaveLength(1);
+    const [lane] = lanes;
+    expect(lane).toMatchObject({ target: "Modal · primary", summary: "2/10 running · 1 queued", rows: 2 });
+    expect(lane.bars.filter((b) => b.modal).map((b) => b.modal)).toEqual([other]);
+    expect(lane.bars.filter((b) => !b.modal).map((b) => [b.id, b.kind, b.attempt, b.until])).toEqual([
+      [8, "past", 1, null], [7, "past", 1, null], [7, "run", 2, NOW + 500],
+    ]);
+  });
+
+  it("retains a queue-only holder during refresh, and keeps idle account history in its lane", () => {
+    const snap = { accounts: [account] };
+    expect(cloudLanes([], NOW, T0, T1, snap)[0].bars.map((b) => b.modal)).toEqual([lease, other]);
+    const idle = { accounts: [{ ...account, holders: [], waiters: [] }] };
+    expect(cloudLanes([ended], NOW, T0, T1, idle)[0].target).toBe("Modal · primary");
+    expect(cloudLanes([run], NOW, NOW + 10, T1, snap)[0].bars).toHaveLength(1);
+    expect(cloudLanes([], NOW, NOW + 10, T1, snap)).toEqual([]);
+  });
+
+  it("keeps simultaneous holders with unknown start times on separate rows", () => {
+    const unknown = { ...other, since: null };
+    const snap = { accounts: [{ ...account, holders: [other, unknown, unknown] }] };
+    expect(cloudLanes([], NOW, T0, T1, snap)[0].rows).toBe(3);
+  });
+
+  it("matches profile aliases on older peers, and keeps unknown targets separate", () => {
+    const legacy = { ...account, targets: undefined, holders: [] };
+    const alias = cloudJobView({ id: 9, spans: [[NOW - 500, NOW - 100, "completed"]] }, { target: "alternate" });
+    const lanes = cloudLanes([alias, ended], NOW, T0, T1, { accounts: [legacy] });
+    expect(lanes.map((l) => l.target)).toEqual(["slow", "Modal · primary"]);
+  });
+
+  it("uses a live job id after target removal and ignores other launchers' source labels", () => {
+    const removed = { ...account, targets: ["slow"], holders: [lease] };
+    const unrelated = { ...account, name: "unrelated", targets: [],
+      holders: [{ ...other, source: "pasar:slow" }] };
+    const lanes = cloudLanes([run, ended], NOW, T0, T1, { accounts: [removed, unrelated] });
+    expect(lanes.map((l) => [l.target, l.bars.length])).toEqual([
+      ["Modal · primary", 3], ["Modal · unrelated", 1],
+    ]);
+  });
+
+  it("scopes repeated target names and job ids to the reporting machine", () => {
+    const first = { machine: "one", snapshot: { accounts: [{ ...account, holders: [lease] }] } };
+    const second = { machine: "two", snapshot: { accounts: [{ ...account, name: "secondary", holders: [lease] }] } };
+    const jobs = [{ ...run, machine: "one" }, { ...run, machine: "two" }];
+    const both = cloudLanes(jobs, NOW, T0, T1, mergeModal([first, second]));
+    expect(both.map((l) => [l.target, l.bars.map((b) => b.key)])).toEqual([
+      ["Modal · primary", ["one:7", "one:7"]], ["Modal · secondary", ["two:7", "two:7"]],
+    ]);
+    const single = mergeModal([first, { machine: "two", snapshot: null }]);
+    expect(cloudLanes(jobs, NOW, T0, T1, single).map((l) => [l.target, l.bars.length])).toEqual([
+      ["fast", 2], ["Modal · primary", 2],
+    ]);
+    const shared = mergeModal([first, { ...first, machine: "two" }]);
+    const [lane] = cloudLanes([jobs[0]], NOW, T0, T1, shared);
+    expect(lane.bars.filter((b) => b.modal).map((b) => b.modal?.machine)).toEqual(["two"]);
   });
 });

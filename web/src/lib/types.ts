@@ -210,9 +210,11 @@ export interface CpuSnapshot {
 
 export interface ModalQueueJob {
   name: string;
-  /** Set only when more than one machine in a cluster reports Modal accounts. */
+  /** Present in a cluster, even if only one machine reports Modal accounts. */
   machine?: string;
   project: string | null;
+  /** Pasar job ids are local to the reporting machine. Other launchers have none. */
+  pasar_job_id?: number;
   /** Which launcher took the slot: a Pasar cloud target or a Coresearch project. */
   source: string;
   since: number | null;
@@ -225,7 +227,9 @@ export interface ModalQueueJob {
 }
 export interface ModalAccount {
   name: string;
-  /** Other profile or target names that resolve to the same account and share its cap. */
+  /** Configured Pasar targets, qualified by machine after mergeModal. */
+  targets?: string[];
+  /** Other profile names that resolve to the same account and share its cap. */
   aliases: string[];
   limit: number;
   holders: ModalQueueJob[];
