@@ -678,8 +678,19 @@ name with a plain cloud target, and its members can't disagree on `provider`: bo
 errors pasard refuses to start with, because a group's whole point is that its members are
 interchangeable.
 
-**`--on <group>` (e.g. `--on modal` above) picks the fullest account that still fits, at
-submit.** Of the group's members that can afford the job's price ceiling this month, pasar
+**For automatic rotation using credits**, set `credits_only = true` on each member of
+the group and set each monthly budget to that workspace's credit allowance or less.
+Submit with `--on modal --gpu L4` to let Pasar pick the next eligible account. It skips
+unavailable providers and balances that are missing, stale or insufficient. Each successful
+submission advances the rotation. A daemon restart resets the starting position.
+
+Pasar reserves the attempt ceiling for pending approvals, queued jobs and running jobs.
+It checks credit again before launch and before extending a job. The provider's usage
+figure includes charges from other launchers and can lag their activity. Set a spending
+limit at the provider as well. The scheduler's per-account limits do not enforce a shared
+project budget across accounts.
+
+**By default, `--on <group>` picks the fullest account that still fits at submit.** Of the group's members that can afford the job's price ceiling this month, pasar
 resolves to whichever has the *least* headroom left — the fullest account that still has room,
 not the emptiest one. This is packing, not spreading, and deliberately so: each account has its
 own image cache and its own Modal volumes, so a job that landed on a fresh account would pay for

@@ -76,17 +76,17 @@
         },
         { l: "progress", v: pv, s: ps },
         { l: "last checkpoint", v: cv, s: cs },
-        { l: "memory", v: fmtGib(job.usage), s: `limit ${fmtGib(job.limit)} · peak ${fmtGib(job.peak)}` },
+        ...(job.cloud ? [] : [{ l: "memory", v: fmtGib(job.usage), s: `limit ${fmtGib(job.limit)} · peak ${fmtGib(job.peak)}` }]),
         { l: "lost time", v: lv, s: ls },
         { l: "attempt", v: av, s: as },
       ];
     }
-    if (job.state === "queued") {
+    if (job.state === "queued" || job.state === "awaiting") {
       const [lv, ls] = lostFact(job);
       const starts = job.projected.length > 0 ? `~${hm(job.projected[0][0])}` : "–";
       const startsSub = job.projected.length > 0 ? "projected" : "not scheduled yet";
-      const needsV = job.mode === "whole" ? "whole GPU" : fmtGib(job.mem_request);
-      const needsS = job.mode === "whole" ? "" : `reserves ${fmtGib(job.limit)}`;
+      const needsV = job.cloud?.gpu ?? (job.mode === "whole" ? "whole GPU" : fmtGib(job.mem_request));
+      const needsS = job.cloud?.target ?? (job.mode === "whole" ? "" : `reserves ${fmtGib(job.limit)}`);
       return [
         { l: "starts", v: starts, s: startsSub },
         { l: "estimate", v: dur(job.est_runtime), s: job.run_time > 0 ? `${dur(job.run_time)} already run` : "not started" },
@@ -101,7 +101,7 @@
     const total = job.lost.preemption + job.lost.failure;
     return [
       { l: "ran", v: dur(job.run_time), s: `${hm(firstStart)}–${hm(job.end_time ?? now)}` },
-      { l: "peak memory", v: fmtGib(job.peak), s: `of ${fmtGib(job.limit)}` },
+      ...(job.cloud ? [] : [{ l: "peak memory", v: fmtGib(job.peak), s: `of ${fmtGib(job.limit)}` }]),
       { l: "lost time", v: total > 0 ? dur(total) : "none", s: job.preemptions > 0 ? plural(job.preemptions, "preemption") : "" },
     ];
   });

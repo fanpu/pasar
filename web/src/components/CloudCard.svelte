@@ -74,6 +74,11 @@
     budget: cloud.targets.reduce((sum, t) => sum + t.monthly_budget, 0),
   });
 
+  // The Modal account table already shows provider spend. Keep approvals visible
+  // without repeating a separate meter for every member of a large group.
+  let budgetsOpen = $state(false);
+  const grouped = $derived(cloud.targets.length > 2 && cloud.targets.every((t) => t.group && t.group === cloud.targets[0].group));
+
   function targetLine(t: CloudTarget): string {
     const name = t.configured ? t.name : `${t.name} (not set up)`;
     // The month is on the meter beside this line, so it is not repeated here.
@@ -151,6 +156,12 @@
     <div class="chead">
       <h3>Cloud{#if machine}<span class="dim">{machine}</span>{/if}</h3>
       <div class="tlist">
+        {#if grouped}
+          <button type="button" class="link budgets" aria-expanded={budgetsOpen} onclick={() => budgetsOpen = !budgetsOpen}>
+            {budgetsOpen ? "▾" : "▸"} {cloud.targets[0].group} · {cloud.targets.length} accounts · Pasar budgets
+          </button>
+        {/if}
+        {#if !grouped || budgetsOpen}
         {#each cloud.targets as t (t.name)}
           <div class="trow">
             <span class="cloud-sub">
@@ -176,6 +187,7 @@
               </div>
             </div>
           </div>
+        {/if}
         {/if}
       </div>
     </div>
@@ -317,6 +329,7 @@
 <style>
   .chead { display: flex; align-items: flex-start; gap: 10px; }
   .chead h3 { margin: 0; line-height: 20px; }
+  .budgets { align-self: flex-start; font-size: 13px; font-weight: 800; }
   .tlist { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .trow { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
   .trow.total { border-top: 1.5px dashed var(--line-2); padding-top: 8px; }

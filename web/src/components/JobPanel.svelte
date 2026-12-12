@@ -22,6 +22,7 @@
     live: JobView | null;
     now: number;
     grafanaUrl: string | null;
+    localGpu?: boolean;
     // Other jobs from the live snapshot, used only to note which other running jobs share the
     // GPU whose power/temperature charts this panel shows. Optional so existing callers/tests
     // that don't have the full job list keep working — the note is simply omitted.
@@ -36,7 +37,7 @@
     machine?: string | null;
     peer?: boolean;
   }
-  let { id, live, now, grafanaUrl, jobs = [], onfilter, onclose, onrestartwith, machine = null, peer = false }: Props = $props();
+  let { id, live, now, grafanaUrl, localGpu = true, jobs = [], onfilter, onclose, onrestartwith, machine = null, peer = false }: Props = $props();
   const on = $derived(via(peer ? machine : null));
 
   const FINISHED = new Set<JobView["state"]>(["completed", "failed", "cancelled"]);
@@ -71,6 +72,7 @@
   const curStartTime = $derived(jobView?.start_time ?? null);
   const curCheckpointTs = $derived(jobView?.last_checkpoint?.ts ?? null);
   const curProgressTs = $derived(jobView?.progress?.ts ?? null);
+  const localJob = $derived(localGpu && !jobView?.cloud);
   const isLiveState = $derived(curState === "running" || curState === "stopping");
   const isFinishedState = $derived(curState !== null && FINISHED.has(curState));
 
@@ -165,7 +167,7 @@
 
   $effect(() => {
     const forId = id;
-    if (!isLiveState) return;
+    if (!isLiveState || !localJob) return;
     const startTime = curStartTime;
 
     let cancelled = false;
@@ -189,7 +191,7 @@
   // memory usage history (shown as a chart if it exists).
   $effect(() => {
     const forId = id;
-    if (!isFinishedState) return;
+    if (!isFinishedState || !localJob) return;
     let cancelled = false;
     (async () => {
       try {
@@ -365,7 +367,7 @@
   const otherRunningIds = $derived.by((): number[] => {
     if (jobView === null) return [];
     return jobs
-      .filter((j) => j.id !== jobView!.id && j.state === "running")
+      .filter((j) => j.id !== jobView!.id && !j.cloud && j.state === "running")
       .map((j) => j.id)
       .sort((a, b) => a - b);
   });
@@ -407,7 +409,7 @@
   const hasGpuData = $derived(gpu.power_w.length > 0 || gpu.temp_c.length > 0);
   const hasUsageData = $derived(usage.length > 0);
   const hasMetricsSummary = $derived(metricsSummaryRows.length > 0);
-  const noMetrics = $derived(!hasGpuData && !hasUsageData && !hasMetricsSummary);
+  const noMetrics = $derived(!hasGpuData && !hasUsageData && !hasMetricsSummary && !Object.keys(progSeries).length);
 </script>
 
 <svelte:window onkeydown={onkeydown} />
@@ -454,12 +456,12 @@
     </div>
 
     <div class="acts">
-      {#if FINISHED.has(jobView.state)}
+      {#if FINISHED.has(jobView.state) && localJob}
         <button class="btn primary" type="button" disabled={busy !== null} onclick={doRestart}>↻ restart</button>
         <button class="btn" type="button" disabled={busy !== null || detail === null} onclick={doRestartWith}>
           restart with changes…
         </button>
-      {:else}
+      {:else if !FINISHED.has(jobView.state)}
         <button class="btn" type="button" disabled={busy !== null} onclick={() => (showBid = true)}>
           ★ bid {jobView.bid} ✎
         </button>
@@ -510,7 +512,7 @@
               note={`limit ${fmtGib(jobView.limit)}`}
             />
           {/if}
-          {#if isLiveState}
+          {#if isLiveState && localJob}
             <LineChart label="power" points={gpu.power_w} color={JOB_COLORS[1]} format={powerFormat} note={gpuNote} />
             <LineChart label="temperature" points={gpu.temp_c} color={JOB_COLORS[4]} format={tempFormat} note={gpuNote} />
           {/if}

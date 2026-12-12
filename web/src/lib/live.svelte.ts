@@ -39,8 +39,6 @@ export class Live {
 
   start(): void {
     this.#connect();
-    this.#pollGpu();
-    this.#gpuTimer = setInterval(() => this.#pollGpu(), this.#gpuEveryMs);
   }
 
   stop(): void {
@@ -66,6 +64,14 @@ export class Live {
       assignTagColors(next.jobs);
       this.snapshot = next;
       this.connected = true;
+      if (next.status.local_gpu === false) {
+        if (this.#gpuTimer !== null) clearInterval(this.#gpuTimer);
+        this.#gpuTimer = null;
+        this.gpu = null;
+      } else if (this.#gpuTimer === null) {
+        this.#pollGpu();
+        this.#gpuTimer = setInterval(() => this.#pollGpu(), this.#gpuEveryMs);
+      }
     };
     es.onerror = () => {
       this.connected = false;
@@ -77,7 +83,7 @@ export class Live {
 
   #pollGpu(): void {
     this.#fetchGpu()
-      .then((g) => { this.gpu = g; })
+      .then((g) => { if (this.snapshot?.status.local_gpu !== false) this.gpu = g; })
       .catch(() => {});
   }
 }

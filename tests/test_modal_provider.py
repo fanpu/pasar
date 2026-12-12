@@ -1030,3 +1030,15 @@ def test_close_spends_one_join_budget_on_every_watcher_not_one_each(provider, tm
     elapsed = time.monotonic() - started
     gate.set()
     assert elapsed < 0.9    # one 0.3s budget for all three, not 0.3s each
+
+
+def test_recovery_never_creates_an_app_on_unused_accounts(provider, monkeypatch):
+    p, sdk = provider
+
+    def absent(name, *, create_if_missing, client):
+        assert not create_if_missing
+        raise sdk.exception.NotFoundError(name)
+
+    monkeypatch.setattr(sdk.App, "lookup", absent)
+    assert p.list() == []
+    assert p._find("missing") is None

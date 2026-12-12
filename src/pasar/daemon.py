@@ -18,7 +18,7 @@ from pasar.cloud.base import AccountUnusable, Credit, GpuRow, parse_gpu, price_l
 from pasar.cloud.bundle import Bundle, BundleError, EnvSpec, build_bundle, check_platform
 from pasar.cloud.cost import Ledger, estimate, hourly_rate
 from pasar.cloud.executor import CloudExecutor, parse_unit
-from pasar.cloud.group import choose, headroom, shortfall
+from pasar.cloud.group import choose, credit_budget, headroom, shortfall
 from pasar.cloud.lane import CloudDecision, CloudQueued, decide_cloud
 from pasar.cloud.pace import needs_more_time as _needs_more_time
 from pasar.config import CloudTarget, Config
@@ -128,9 +128,14 @@ def _in_thread(work) -> None:
 
 
 class Daemon:
-    def __init__(self, cfg: Config, store: Store, executor: Executor, probe, data_dir: Path,
+    def __init__(self, cfg: Config, store: Store, executor: Executor | None, probe, data_dir: Path,
                  clock=time.time, metrics=None, providers: dict | None = None,
                  platform_check=check_platform, background=_in_thread):
+        # A cloud host can run the scheduler without a local GPU or a systemd session.
+        if (executor is None) != (probe is None):
+            raise ValueError("a local GPU executor and its probe must be configured together")
+        if LOCAL in cfg.clouds:
+            raise ValueError("cloud target 'local' is reserved for the local GPU")
         self.cfg = cfg
         self.store = store
         self.executor = executor
@@ -158,13 +163,14 @@ class Daemon:
         # rather than `background`, which tests replace to hold pulls back.
         self._credit: dict[str, tuple[float, Credit | None]] = {}
         self._credit_reading: set[str] = set()
+        self._last_account: dict[str, str] = {}
         self._credit_lock = threading.Lock()
         self.credit_background = background
         # Injectable because it shells out to uv: tests hand in a stub rather than pay for a
         # real resolve on every cloud submit.
         self.platform_check = platform_check
         self._platform_checked: set[str] = set()
-        self.executors: dict[str, Executor] = {LOCAL: executor}
+        self.executors: dict[str, Executor] = {} if executor is None else {LOCAL: executor}
         for name, target in cfg.clouds.items():
             provider = (providers or {}).get(name)
             if provider is None:
@@ -253,6 +259,9 @@ class Daemon:
     def _validate_spec(self, spec: JobSpec) -> None:
         """Field-level checks shared by submit and restart. Needs self.pool sampled first for
         the memory-request check."""
+        if spec.target == LOCAL and self.executor is None:
+            raise ValueError("this host has no local GPU scheduler; use --on with a configured "
+                             "GPU machine or cloud target")
         if not spec.command.strip():
             raise ValueError("command is empty")
         if spec.est_runtime <= 0:
@@ -357,8 +366,8 @@ class Daemon:
     def cloud_credit(self, target: CloudTarget) -> Credit | None:
         """What `target`'s provider says the account has used this billing cycle, or None when
         it cannot say — a provider without `caps.credit`, a read not made yet or that failed, or
-        a figure for a cycle that has since ended. None is unknown, never zero: every caller
-        falls back to the ledger alone, which still gates every launch.
+        a figure for a cycle that has since ended. Only targets without credits_only
+        can fall back to the ledger alone.
 
         Never a network call. Answered from memory; a figure older than `CLOUD_CREDIT_TTL` (or
         from a cycle that has ended) starts a fresh read on `credit_background` and is served,
@@ -375,11 +384,8 @@ class Daemon:
         if cached is None or now - cached[0] >= CLOUD_CREDIT_TTL or (
                 cached[1] is not None and cached[0] < cached[1].cycle_end <= now):
             self._read_credit(target.name)
-            with self._credit_lock:
-                cached = self._credit.get(target.name)
-        if cached is None or cached[1] is None or now >= cached[1].cycle_end:
-            return None
-        return cached[1]
+        cached = self.cached_credit(target)
+        return cached[1] if cached else None
 
     def cached_credit(self, target: CloudTarget) -> tuple[float, Credit] | None:
         """The figure `cloud_credit` would serve for `target`, with the time it was read, or
@@ -390,9 +396,39 @@ class Daemon:
             return None
         with self._credit_lock:
             cached = self._credit.get(target.name)
-        if cached is None or cached[1] is None or self.clock() >= cached[1].cycle_end:
+        now = self.clock()
+        if cached is None or cached[1] is None or now >= cached[1].cycle_end:
+            return None
+        if target.credits_only and (not 0 <= now - cached[0] < CLOUD_CREDIT_TTL
+                                    or not cached[1].cycle_start <= now < cached[1].cycle_end):
             return None
         return cached[0], cached[1]
+
+    def _credit_issue(self, target: CloudTarget, credit: Credit | None) -> str | None:
+        if credit is None:
+            with self._credit_lock:
+                if target.name in self._credit_reading:
+                    return "credit balance is still loading, try again in a few seconds"
+            return "no current credit balance available from the provider"
+        if credit.exhausted:
+            return "provider reports no remaining credit"
+        return self._health(target.name)
+
+    def _require_credit(self, target: CloudTarget, needed: float, *, exclude: int = 0,
+                        replacing: bool = False) -> None:
+        """Hold the requested amount alongside prior jobs, including pending approvals.
+        For an extension, needed already includes all running jobs at the new commitment."""
+        if not target.credits_only:
+            return
+        credit = self.cloud_credit(target)
+        if issue := self._credit_issue(target, credit):
+            raise Conflict(f"{target.name}: {issue}")
+        waiting = self._waiting_claims(exclude).get(target.name, 0.0)
+        committed = 0.0 if replacing else self.ledger.committed(target.name)
+        left = max(0.0, credit_budget(self.ledger, target, credit) - committed - waiting)
+        if not 0 < needed <= left:
+            raise Conflict(f"{target.name} needs ${needed:.2f}, only ${left:.2f} in credit "
+                           "remains after other reservations")
 
     def _credit_named(self, name: str) -> Credit | None:
         target = self.cfg.clouds.get(name)
@@ -800,6 +836,7 @@ class Daemon:
         already promised, because an extension replaces that commitment rather than adding to it
         — adding the two would refuse extensions the budget could comfortably afford."""
         after = self.ledger.committed(target.name, replacing=(job_id, n, cost))
+        self._require_credit(target, after, exclude=job_id, replacing=True)
         day = self.ledger.settled_day(target.name)
         month = self.ledger.settled_month(target.name)
         for total, spent, budget, period in ((day + after, day, target.daily_budget, "daily"),
@@ -914,6 +951,8 @@ class Daemon:
             raise ValueError(
                 f"estimated cost ${est:.2f} already exceeds --max-cost ${spec.max_cost:.2f}; "
                 "raise --max-cost or lower --time so the estimate fits under it")
+        if target.credits_only:
+            self._require_credit(target, self._submit_ceiling(target, spec))
         now = self.clock()
         commit, diff = gitinfo.capture(spec.cwd)
         tmp = Path(tempfile.mkdtemp(dir=self.data_dir, prefix="bundle-"))
@@ -940,6 +979,8 @@ class Daemon:
         _write_private(d / "env.json", json.dumps(spec.env or {}))
         if diff:
             (d / "git.diff").write_text(diff)
+        if target.credits_only and spec.group:
+            self._last_account[spec.group] = target.name
         self.changed()
         return self.job(job_id)
 
@@ -978,6 +1019,29 @@ class Daemon:
                 raise Conflict(self._still_loading(loading))
             stand_in = next((t for t in reachable if t.name in priced), reachable[0])
             return replace(spec, target=stand_in.name, group=group)
+        if all(t.credits_only for t in members):
+            # Rotate in configured order, including when a member has gone offline. Move the
+            # cursor only after the bundle was successfully submitted.
+            last = self._last_account.get(group)
+            start = next((i + 1 for i, t in enumerate(members) if t.name == last), 0)
+            ordered = [t for t in members[start:] + members[:start] if t in fits]
+            claimed = self._waiting_claims(exclude=0)
+            costs = {t.name: self._submit_ceiling(t, spec) for t in ordered}
+            chosen = choose(ordered, self.ledger, lambda t: costs[t.name], self._running_on,
+                            credit=self._credit_named, claimed=claimed, health=self._health)
+            if chosen is not None:
+                return replace(spec, target=chosen.name, group=group)
+            lines = [self._still_loading(loading)] if loading else []
+            for t in ordered:
+                credit = self.cloud_credit(t)
+                reason = self._credit_issue(t, credit)
+                if reason is None:
+                    left = headroom(self.ledger, t, credit, claimed.get(t.name, 0.0))
+                    reason = (f"${left:.2f} credit left after reservations, "
+                              f"needs ${costs[t.name]:.2f}")
+                lines.append(f"{t.name}: {reason}")
+            raise Conflict(f"no account in {group} has enough verified credit. " + "; ".join(lines))
+
         # The largest ceiling of any candidate, so the one chosen can afford the run at whichever
         # candidate's prices: a price difference can only make the choice more conservative.
         need = max(self._submit_ceiling(t, spec) for t in fits)
@@ -1165,6 +1229,7 @@ class Daemon:
             raise Conflict(f"job {job_id} could not be priced right now, so approving it would "
                            f"agree to a price nobody has seen: {e}. Try again once "
                            f"{job.spec.target} reports its rates") from None
+        self._require_credit(target, top, exclude=job_id)
         self.store.add_approval(job_id, len(self.store.attempts(job_id)) + 1, now, est, top, rate)
         self.store.update_job(job_id, state=State.QUEUED, queue_time=now, reason=None, summary="")
         self.changed()
@@ -1184,6 +1249,8 @@ class Daemon:
         job = self.job(job_id)
         if job.state in TERMINAL:
             raise Conflict(f"job {job_id} is already {job.state}")
+        if not self._is_cloud(job) and self.executor is None:
+            raise Conflict("this host has no local GPU scheduler to cancel the job")
         if job.state in (State.QUEUED, State.AWAITING):
             self.store.update_job(job_id, state=State.CANCELLED, reason="cancelled",
                                   summary="cancelled before it started")
@@ -1203,6 +1270,8 @@ class Daemon:
         job = self.job(job_id)
         if job.state in TERMINAL:
             raise Conflict(f"job {job_id} is already {job.state}")
+        if not self._is_cloud(job) and self.executor is None:
+            raise Conflict("this host has no local GPU scheduler to change the job's bid")
         values: dict = {}
         if bid is not None:
             values["bid"] = bid
@@ -1726,10 +1795,13 @@ class Daemon:
             # reading its status may be the very thing that is failing.
             ex.enforce_stops()
         self._poll()
-        self._measure(now)
-        self._enforce(now)
+        if self.executor is not None:
+            self._measure(now)
+            self._enforce(now)
         self._pause_overdue(now)
-        self._schedule(now)
+        if self.executor is not None:
+            self._schedule(now)
+        self._schedule_cloud(now)
         self.changed()
 
     def _drop_unreachable(self, now: float) -> None:
@@ -1746,7 +1818,9 @@ class Daemon:
         config and a restart carry it on, where a cancel would have ended a paused job with
         nothing able to reach its checkpoint."""
         for job in self.store.list_jobs(ACTIVE):
-            if job.spec.target in self.executors:
+            # A store can contain local jobs from an earlier GPU-enabled session.
+            # Leave those alone until their own executor can resume tracking them.
+            if not self._is_cloud(job) or job.spec.target in self.executors:
                 continue
             att = self.store.current_attempt(job.id)
             why, fix = self._unreachable(job.spec.target)
@@ -1767,7 +1841,7 @@ class Daemon:
             self.usage.pop(job.id, None)
         for job in self.store.list_jobs([State.AWAITING, State.QUEUED]):
             target = job.spec.target
-            if target in self.executors:
+            if target == LOCAL or target in self.executors:
                 continue
             why, fix = self._unreachable(target)
             if target in self.cfg.clouds:
@@ -2042,6 +2116,8 @@ class Daemon:
             self.store.update_job(job.id, state=State.STOPPING, stop_requested="pause")
 
     def _sample_machine(self) -> None:
+        if self.probe is None:
+            return
         total, available = self.probe.meminfo()
         self.sample = MachineSample(total, available, self.probe.psi_some_avg10())
         self.pool = pool_size(total, self.cfg)
@@ -2053,6 +2129,8 @@ class Daemon:
         self.units = {}
         self.cloud_units = {}
         for job in self.store.list_jobs(ACTIVE):
+            if not self._is_cloud(job) and self.executor is None:
+                continue
             try:
                 att = self.store.current_attempt(job.id)
                 self._read_events(job, att)
@@ -2294,6 +2372,8 @@ class Daemon:
         """The scheduler's view of the world: queued needs and expected run times, running
         charges and projected ends. Local jobs only: a cloud job holds none of this pool, and
         counting it here would charge the local GPU for a machine somewhere else."""
+        if self.executor is None:
+            return [], []
         now = self.clock()
         queued = [Queued(j.id, j.bid, j.queue_time, self.limit(j), j.spec.preemptible,
                          j.spec.preempt, self._remaining(j, now))
@@ -2324,7 +2404,6 @@ class Daemon:
             self.executor.stop(self.store.current_attempt(job_id).unit)
         for job_id in self.decision.launch:
             self._launch(self.job(job_id), now)
-        self._schedule_cloud(now)
 
     def _schedule_cloud(self, now: float) -> None:
         """One lane per target: bid order, the concurrency cap, then the budget."""
@@ -2350,10 +2429,22 @@ class Daemon:
             running = self._running_on(name)
             # settled_* and committed, never spent_*: the first pair excludes open attempts,
             # which committed() is already pricing, so each attempt is counted exactly once.
-            decision = decide_cloud(queued, running, target,
-                                    spent_day=self.ledger.settled_day(name),
-                                    spent_month=self.ledger.settled_month(name),
-                                    committed=self.ledger.committed(name))
+            if target.credits_only:
+                # The lane deducts running commitments and each eligible queued reservation
+                # in bid order. A missing balance must block even a sub-cent launch.
+                credit = self.cloud_credit(target)
+                remaining = credit_budget(self.ledger, target, credit)
+                if remaining <= 0 or self._health(name) is not None:
+                    decision = CloudDecision(blocked={q.job_id: "budget" for q in queued})
+                else:
+                    lane = replace(target, monthly_budget=remaining, probe_past_budget=False)
+                    decision = decide_cloud(queued, running, lane, spent_day=0, spent_month=0,
+                                            committed=self.ledger.committed(name))
+            else:
+                decision = decide_cloud(queued, running, target,
+                                        spent_day=self.ledger.settled_day(name),
+                                        spent_month=self.ledger.settled_month(name),
+                                        committed=self.ledger.committed(name))
             self._gate_modal(decision, target, short, waiting, now)
             self.cloud_decisions[name] = decision
             if decision.probe is not None:
@@ -2767,6 +2858,13 @@ class Daemon:
             return
         if self._over_the_approval(job, n, target, rate, now):
             return
+        if target.credits_only:
+            # A lease acquisition or another launch can take us past the balance TTL.
+            left = headroom(self.ledger, target, self.cloud_credit(target),
+                            health=self._health(target.name))
+            if not 0 < price <= left:
+                self.cloud_decisions[target.name].blocked[job.id] = "budget"
+                return
         try:
             _write_private(d / "launch.json", json.dumps(
                 {"command": job.spec.command, "cwd": job.spec.cwd, "env": env}))

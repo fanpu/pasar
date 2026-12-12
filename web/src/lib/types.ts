@@ -91,6 +91,8 @@ export interface JobDetail extends Omit<JobView, "attempts"> { attempts: Attempt
 export interface MachineEvent { ts: number; kind: string; text: string }
 
 export interface StatusView {
+  /** False when this scheduler handles cloud jobs but has no local GPU. */
+  local_gpu?: boolean;
   now: number; version: number; mem_total: number; mem_available: number;
   psi_some_avg10: number | null; pool: number; reserved: number; external: number; free: number;
   pressure_since: number | null; blocked: number[]; waiting: number[];
@@ -205,6 +207,7 @@ export interface CpuJobRow {
 }
 
 export interface CpuSnapshot {
+  /** Whether the native job stream is available, including on cloud-only schedulers. */
   gpu_dashboard: boolean;
   capacity: { max_jobs: number; threads_per_job: number } | null;
   /** Pool budget and reservations in bytes, separate from the host's physical RAM. */

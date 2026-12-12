@@ -36,13 +36,14 @@ def split_bind(bind: str) -> tuple[str, int]:
 
 def build(cfg: Config, wake=lambda: None, shutdown: asyncio.Event | None = None,
           cpu_recorder: CpuRecorder | None = None, cluster: Cluster | None = None,
-          modal_recorder: ModalRecorder | None = None):
+          modal_recorder: ModalRecorder | None = None, *, local_gpu: bool = True):
     data = Path(cfg.data_dir)
     (data / "jobs").mkdir(parents=True, exist_ok=True)
     store = Store(data / "pasar.db")
-    prom = Prometheus(cfg.prometheus_url) if cfg.prometheus_url else None
+    prom = Prometheus(cfg.prometheus_url) if local_gpu and cfg.prometheus_url else None
     metrics = MetricsRecorder(prom, store) if prom else None
-    daemon = Daemon(cfg, store, SystemdExecutor(), Probe(), data, metrics=metrics,
+    daemon = Daemon(cfg, store, SystemdExecutor() if local_gpu else None,
+                    Probe() if local_gpu else None, data, metrics=metrics,
                     providers=build_providers(cfg, data))
     return daemon, create_app(daemon, prom=prom, wake=wake, shutdown=shutdown,
                               cpu_recorder=cpu_recorder, cluster=cluster, modal_recorder=modal_recorder)
@@ -98,18 +99,18 @@ async def _schedule(daemon: Daemon, tick: float, wakeup: asyncio.Event,
         wakeup.clear()
 
 
-async def serve(cfg: Config, *, cpu_only: bool = False) -> None:
+async def serve(cfg: Config, *, cpu_only: bool = False, cpu_and_cloud: bool = False) -> None:
     wakeup = asyncio.Event()
     shutdown = asyncio.Event()
     recorder = CpuRecorder()
     modal_recorder = ModalRecorder()
     cluster = Cluster(cfg.cluster)
-    if cpu_only or sys.platform == "darwin":
+    if cpu_only or (sys.platform == "darwin" and not cpu_and_cloud):
         app = create_cpu_app(cfg, cpu_recorder=recorder, cluster=cluster, modal_recorder=modal_recorder)
         daemon = None
     else:
         daemon, app = build(cfg, wake=wakeup.set, shutdown=shutdown, cpu_recorder=recorder,
-                            cluster=cluster, modal_recorder=modal_recorder)
+                            cluster=cluster, modal_recorder=modal_recorder, local_gpu=not cpu_and_cloud)
         daemon.reconcile()
     recorder.start()
     modal_recorder.start()
@@ -147,7 +148,10 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per peer poll otherwise
     parser = argparse.ArgumentParser(description="Serve the Pasar scheduler and dashboard")
-    parser.add_argument("--cpu-only", action="store_true",
-                        help="serve the read-only CPU queue dashboard (default on macOS)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cpu-only", action="store_true",
+                      help="serve CPU jobs and the dashboard (default on macOS)")
+    mode.add_argument("--cpu-and-cloud", action="store_true",
+                      help="serve CPU jobs and configured cloud GPUs without a local GPU")
     args = parser.parse_args()
-    asyncio.run(serve(load_config(), cpu_only=args.cpu_only))
+    asyncio.run(serve(load_config(), cpu_only=args.cpu_only, cpu_and_cloud=args.cpu_and_cloud))

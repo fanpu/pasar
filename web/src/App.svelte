@@ -51,7 +51,7 @@
   }
   // Peers' GPU power, temperature and use, read through this machine like their jobs.
   const peerGpu = new QueuePoll<Record<string, GpuSeries>>(async () => {
-    const names = (cluster?.machines ?? []).filter((m) => !m.self && m.reachable && m.snapshot).map((m) => m.name);
+    const names = (cluster?.machines ?? []).filter((m) => !m.self && m.reachable && m.snapshot && m.snapshot.status.local_gpu !== false).map((m) => m.name);
     const got = await Promise.allSettled(names.map((n) => getGpu(30, n)));
     return Object.fromEntries(names.flatMap((n, i) => {
       const g = got[i];
@@ -80,10 +80,14 @@
       peerCpuHistory = next;
     });
   });
-  // A CPU-only pasard has no GPU scheduler to stream from. It says so in the CPU snapshot.
-  const gpuHost = $derived(cpu.snapshot?.gpu_dashboard ?? true);
+  // A cloud scheduler has a native job stream even if the machine has no local GPU.
+  const scheduler = $derived(cpu.snapshot?.gpu_dashboard ?? true);
+  function gpuStatus(status?: StatusView | null): StatusView | null {
+    return status?.local_gpu === false ? null : status ?? null;
+  }
+  const localGpu = $derived(gpuStatus(live.snapshot?.status));
   $effect(() => {
-    if (!gpuHost) live.stop();
+    if (!scheduler) live.stop();
   });
   // CPU jobs are ordinary jobs on the dashboard: they go through the same tiles, schedule and
   // table. Pasar learns of them from the CPU pool, so they're polled rather than streamed.
@@ -110,7 +114,7 @@
     return cluster.machines.map((m): MachineView => {
       if (m.self) {
         return {
-          name: m.name, self: true, reachable: true, lastSeen: null, ready: live.snapshot !== null || !gpuHost,
+          name: m.name, self: true, reachable: true, lastSeen: null, ready: live.snapshot !== null || !scheduler,
           status: live.snapshot?.status ?? null, gpu: live.gpu, cpu: cpu.snapshot, cpuHistory,
           jobs: own(live.snapshot?.jobs ?? []), cpuJobs: own(cpuList), cloud: live.snapshot?.cloud ?? null, modal: modal.snapshot,
         };
@@ -160,7 +164,7 @@
   // it should only re-run when the filter's active-ness or the live snapshot itself changes.
   $effect(() => {
     const liveJobs = live.snapshot?.jobs ?? [];
-    const active = filterActive && gpuHost;
+    const active = filterActive && scheduler;
     untrack(() => allJobs.update(active, liveJobs));
   });
   // While a filter is active, `source` is the (kept-fresh) all-jobs cache: the table, counts and
@@ -292,10 +296,11 @@
     return { state, say, sub, banner: null };
   });
 
-  const currentMood = $derived(!gpuHost ? cpuMood : 
+  const currentMood = $derived(!scheduler ? cpuMood :
     mood({
       status: live.snapshot?.status ?? null,
-      jobs: cluster ? [...(live.snapshot?.jobs ?? []), ...cpuActive, ...peerCounted] : (live.snapshot?.jobs ?? []),
+      jobs: cluster || live.snapshot?.status.local_gpu === false
+        ? [...(live.snapshot?.jobs ?? []), ...cpuActive, ...peerCounted] : (live.snapshot?.jobs ?? []),
       tempC: latestTemp(live.gpu),
       recent,
       now: live.snapshot?.status.now ?? Date.now() / 1000,
@@ -388,8 +393,8 @@
 </script>
 
 <div class="wrap" inert={selection !== null}>
-  <Header mood={currentMood} image={headerImage} {bounceKey} onsubmit={gpuHost ? openSubmit : undefined} />
-  <Banner banner={currentMood.banner} connected={live.connected || !gpuHost} hasConnectedOnce={live.snapshot !== null} />
+  <Header mood={currentMood} image={headerImage} {bounceKey} onsubmit={localGpu ? openSubmit : undefined} />
+  <Banner banner={currentMood.banner} connected={live.connected || !scheduler} hasConnectedOnce={live.snapshot !== null} />
 
   {#if cluster}
     {#each machines as m (m.name)}
@@ -400,7 +405,7 @@
             {#if !m.reachable}<span class="small faint">{m.lastSeen === null ? "never reached" : `last seen ${hm(m.lastSeen)}`}</span>{/if}
           </div>
           <div class="mtiles">
-            <Tiles status={m.status} jobs={[...m.jobs, ...m.cpuJobs]} gpu={m.gpu} cpu={m.cpu} cpuHistory={m.cpuHistory} />
+            <Tiles status={gpuStatus(m.status)} modal={m.modal} jobs={[...m.jobs, ...m.cpuJobs]} gpu={m.gpu} cpu={m.cpu} cpuHistory={m.cpuHistory} />
           </div>
         </section>
       {/if}
@@ -420,8 +425,8 @@
     {/each}
     <ModalQueue onopen={openModal} poll={modal} snapshot={modalMerged} />
   {:else}
-  {#if live.snapshot || !gpuHost}
-    <Tiles status={live.snapshot?.status ?? null} jobs={[...(live.snapshot?.jobs ?? []), ...cpuList]} gpu={live.gpu}
+  {#if live.snapshot || !scheduler}
+    <Tiles status={localGpu} jobs={[...(live.snapshot?.jobs ?? []), ...cpuList]} gpu={live.gpu}
       cpu={cpu.snapshot} {cpuHistory} modal={modal.snapshot} />
   {/if}
   {#if live.snapshot?.cloud}
@@ -435,17 +440,18 @@
   {/if}
   <ModalQueue onopen={openModal} poll={modal} />
   {/if}
-  {#if live.snapshot || !gpuHost}
+  {#if live.snapshot || !scheduler}
     <Timeline
       jobs={cluster ? machines.flatMap((m) => [...m.jobs, ...m.cpuJobs]) : [...(live.snapshot?.jobs ?? []), ...cpuList]}
       machines={cluster ? machines.map((m) => ({
-        name: m.name, self: m.self, pool: m.status?.pool ?? null, cpuSlots: m.cpu?.capacity?.max_jobs ?? 0,
+        name: m.name, self: m.self, pool: gpuStatus(m.status)?.pool ?? null, cpuSlots: m.cpu?.capacity?.max_jobs ?? 0,
       })) : undefined}
       pool={live.snapshot?.status.pool ?? 0}
       {now}
       cpuSlots={cpu.snapshot?.capacity?.max_jobs ?? 0}
       modal={cluster ? modalMerged : modal.snapshot}
-      gpuChart={live.snapshot !== null}
+      gpuChart={localGpu !== null}
+      jobHistory={live.snapshot !== null}
       onopen={openJob}
       onmodal={openModal}
       dimModal={filterActive || cluster ? (j) => machines.some((m) => m.name === j.machine && !m.reachable)
@@ -483,7 +489,8 @@
         peer={peer !== null}
         live={jobs.find((j) => j.id === jobId) ?? null}
         now={status?.now ?? Date.now() / 1000}
-        grafanaUrl={status?.grafana_url ?? null}
+        grafanaUrl={gpuStatus(status)?.grafana_url ?? null}
+        localGpu={status?.local_gpu !== false}
         {jobs}
         onfilter={addTagFilter}
         onclose={() => router.go("/")}

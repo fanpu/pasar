@@ -113,6 +113,61 @@ def start(daemon, repo, **kw):
 
 # ---- submit and approval
 
+def test_cloud_only_host_enforces_price_and_approval_and_recovers_after_restart(cloud, repo):
+    initial, provider = cloud
+
+    def cloud_only():
+        return Daemon(initial.cfg, initial.store, None, None, initial.data_dir,
+                      clock=initial.clock, providers={"fake": provider},
+                      platform_check=initial.platform_check, background=run_now)
+
+    daemon = cloud_only()
+    with pytest.raises(ValueError, match="exceeds --max-cost"):
+        daemon.submit(cloud_spec(repo, max_cost=1))
+    job = daemon.submit(cloud_spec(repo, est_runtime=60, max_cost=1))
+    daemon.tick()
+    assert daemon.job(job.id).state == State.AWAITING and not provider.boxes
+    daemon.approve(job.id)
+    daemon.tick()
+    assert daemon.job(job.id).state == State.RUNNING
+    assert daemon.store.cloud_spend("fake")[0]["estimated"] > 0
+
+    after = cloud_only()
+    after.reconcile()
+    after.tick()
+    assert after.job(job.id).state == State.RUNNING and len(provider.boxes) == 1
+    provider.finish(handle_of(after, job.id), 0)
+    after.tick()
+    assert after.job(job.id).state == State.COMPLETED
+
+
+def test_cloud_only_host_leaves_local_jobs_alone(cloud, repo):
+    initial, provider = cloud
+    spec = JobSpec("python train.py", 60, str(repo))
+    ended = initial.submit(spec)
+    initial.cancel(ended.id)
+    running = initial.submit(spec)
+    initial.tick()
+    queued = initial.submit(spec)
+
+    daemon = Daemon(initial.cfg, initial.store, None, None, initial.data_dir, clock=initial.clock,
+                    providers={"fake": provider}, background=run_now)
+    daemon.reconcile()
+    daemon.tick()
+    assert daemon.snapshot() == ([], [])
+    assert daemon.job(running.id).state == State.RUNNING
+    assert daemon.job(queued.id).state == State.QUEUED
+    with pytest.raises(ValueError, match="no local GPU scheduler"):
+        daemon.submit(spec)
+    with pytest.raises(ValueError, match="no local GPU scheduler"):
+        daemon.restart(ended.id)
+    with pytest.raises(Conflict, match="no local GPU scheduler"):
+        daemon.set_bid(queued.id, 3000)
+    with pytest.raises(Conflict, match="no local GPU scheduler"):
+        daemon.cancel(running.id)
+    assert daemon.job(running.id).state == State.RUNNING and not provider.boxes
+
+
 def test_cloud_submit_lands_in_awaiting_and_launches_nothing(cloud, repo):
     daemon, provider = cloud
     job = daemon.submit(cloud_spec(repo))
@@ -2973,6 +3028,74 @@ def spent(daemon, target, dollars):
         daemon.clock(), None)
     daemon.store.update_job(job_id, state=State.COMPLETED)
     daemon.ledger.record(target, job_id, 1, estimated=dollars, billed=dollars)
+
+
+def test_credits_only_rotates_and_reserves_waiting_jobs_on_each_account(make_group, repo):
+    strict = {"credits_only": True}
+    daemon = make_group(a=strict, b=strict)
+    a = provider_of(daemon, "modal-a").with_credit(used=14)
+    a.credit_value = replace(a.credit_value, limit=30)
+    b = provider_of(daemon, "modal-b").with_credit(used=2)
+    b.credit_value = replace(b.credit_value, limit=10)
+    spec = cloud_spec(repo, target="modal")  # $7.917 per attempt
+    assert [daemon.submit(spec).spec.target for _ in range(3)] == ["modal-a", "modal-b", "modal-a"]
+    with pytest.raises(Conflict, match="after reservations"):
+        daemon.submit(spec)
+    with pytest.raises(Conflict, match="after other reservations"):
+        daemon.submit(replace(spec, target="modal-b"))
+    assert not a.boxes and not b.boxes
+
+
+def test_credits_only_skips_unknown_and_exhausted_members(make_group, repo):
+    strict = {"credits_only": True}
+    daemon = make_group(a=strict, b=strict)
+    provider_of(daemon, "modal-b").with_credit()
+    spec = cloud_spec(repo, target="modal")
+    assert daemon.submit(spec).spec.target == "modal-b"
+    provider_of(daemon, "modal-a").with_credit(exhausted=True)
+    assert daemon.submit(spec).spec.target == "modal-b"
+
+
+def test_credits_only_rechecks_pinned_jobs_after_approval(make_cloud, clock, repo):
+    provider = FakeProvider().with_credit()
+    daemon, _ = make_cloud(provider, credits_only=True)
+    pending = []
+    daemon.credit_background = pending.append
+    spec = cloud_spec(repo)
+    with pytest.raises(Conflict, match="credit balance is still loading"):
+        daemon.submit(spec)
+    pending.pop()()
+    job = daemon.submit(spec)
+    daemon.approve(job.id)
+    clock.advance(CLOUD_CREDIT_TTL)
+    daemon.tick()  # A stale, formerly positive balance cannot launch a job.
+    assert not provider.boxes
+    provider.with_credit(used=299)
+    pending.pop()()
+    daemon.tick()
+    assert daemon.cloud_decisions["fake"].blocked[job.id] == "budget"
+    assert not provider.boxes
+    provider.with_credit(used=290)
+    clock.advance(CLOUD_CREDIT_TTL)
+    daemon.tick()
+    pending.pop()()
+    daemon.tick()
+    assert daemon.job(job.id).state == State.RUNNING
+    with pytest.raises(Conflict, match="after other reservations"):
+        daemon.submit(spec)  # Provider usage plus the running reservation leaves only $2.
+
+
+def test_credits_only_checks_the_replacement_commitment_for_an_extension(make_cloud, repo, clock):
+    from tests.test_cloud_pace import lag_the_job
+
+    provider = FakeProvider().with_credit(used=298)
+    daemon, _ = make_cloud(provider, credits_only=True)
+    job_id = start(daemon, repo, est_runtime=600)
+    before = daemon.store.approvals(job_id)
+    lag_the_job(daemon, clock, job_id)
+    with pytest.raises(Conflict, match="after other reservations"):
+        daemon.approve(job_id, extend=True)
+    assert daemon.store.approvals(job_id) == before
 
 
 def test_a_submit_before_any_prices_have_loaded_says_to_try_again(grouped, repo):

@@ -513,7 +513,8 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
         return {"deleted": True}
 
     _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=True, recorder=cpu_recorder,
-                          modal_recorder=modal_recorder, cluster=cluster, snapshot=snapshot, submit_gpu=submit)
+                          modal_recorder=modal_recorder, cluster=cluster, snapshot=snapshot,
+                          submit_gpu=submit if daemon.executor is not None else None)
     return app
 
 
@@ -524,6 +525,17 @@ def create_cpu_app(cfg: Config, *, allowed_hosts: list[str] | None = None,
                    cluster: Cluster | None = None) -> FastAPI:
     """Serve the CPU queue dashboard without starting a GPU scheduler or opening its database."""
     app = _new_app(cfg, allowed_hosts)
+
+    @app.post("/api/jobs")
+    async def no_gpu_scheduler():
+        raise HTTPException(405, "This pasard serves CPU jobs only. For Modal, configure cloud "
+                            "targets and start pasard --cpu-and-cloud, or set PASAR_URL to a "
+                            "cloud scheduler.", headers={"Allow": "GET"})
+
+    @app.get("/api/cloud")
+    async def no_cloud():
+        return {"targets": [], "awaiting": [], "needs_time": [], "disabled": True}
+
     _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=False, recorder=cpu_recorder,
                           modal_recorder=modal_recorder, cluster=cluster)
     return app
@@ -737,9 +749,8 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
                     except ValueError as exc:
                         raise HTTPException(422, f"bad job line: {exc}") from None
                     if not body.cpu and submit_gpu is None:
-                        raise HTTPException(400, f"{cluster.name} has no GPU queue (its pasard "
-                                                 "serves CPU jobs only); send GPU jobs to a "
-                                                 "machine with a GPU, or add --cpu")
+                        raise HTTPException(400, f"{cluster.name} has no GPU queue for local "
+                                                 "execution. Choose a GPU host or use --cpu.")
                     out = tar_path.open("wb")
                 size += len(chunk)
                 if size > remote.BODY_MAX:

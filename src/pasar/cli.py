@@ -266,6 +266,10 @@ def _extra_rates(rates: dict) -> str:
 
 def print_cloud(body: dict) -> None:
     targets = body["targets"]
+    if body.get("disabled"):
+        print("Cloud submission is disabled on this CPU-only daemon. Configure targets and "
+              "start pasard --cpu-and-cloud, or set PASAR_URL to a cloud scheduler.")
+        return
     if not targets:
         print("no cloud targets configured")
     else:
@@ -635,6 +639,8 @@ def run(args, client: httpx.Client) -> int:
         s = call(client, "GET", "/api/status")
         if out:
             out(s)
+        elif s.get("local_gpu") is False:
+            print("No local GPU. Use pasar cloud for cloud targets and pasar cpu status for CPU jobs.")
         else:
             print(f"pool      {fmt_gib(s['reserved'])} reserved of {fmt_gib(s['pool'])}, "
                   f"{fmt_gib(max(0, s['free']))} free")
@@ -688,6 +694,8 @@ def choose_machine(cluster: dict, args) -> tuple[str, str]:
             if not m.get("snapshot"):
                 continue
             status = m["snapshot"]["status"]
+            if status.get("local_gpu") is False:
+                continue
             queued = sum(j["state"] == "queued" and not j.get("cloud")
                          for j in m["snapshot"]["jobs"])
             can = status["free"] >= (mem if mem is not None else status["pool"]) and queued == 0

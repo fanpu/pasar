@@ -67,6 +67,11 @@ Open <http://127.0.0.1:8750/>. To keep the viewer running on macOS, use the abso
 from `command -v pasard` with the argument `--cpu-only` in a per-user launchd agent with
 `RunAtLoad` and `KeepAlive` enabled. Use the same user and state directory as the CPU jobs.
 
+For CPU and cloud submission on the same machine, install the Modal extra and
+[configure the targets](../README.md#cloud-jobs). Use `--cpu-and-cloud` in place of
+`--cpu-only` in the launch agent. Set `PASAR_UV` to the absolute path of `uv` if launchd
+cannot find it. The daemon keeps the same CPU queue and does not start a local GPU executor.
+
 ## Pool capacity
 
 `pasar cpu setup` detects the CPUs available to the process, including CPU affinity and cgroup

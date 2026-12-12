@@ -252,4 +252,7 @@ def test_cpu_only_dashboard_and_host_restrictions(daemon, tmp_path):
     assert client.get("/mascot/builtin/idle.png").status_code == 200
     assert client.get("/api/cpu", headers={"Host": "other.example.test"}).status_code == 400
     assert client.get("/api/jobs").status_code == 404
-    assert client.post("/api/jobs", json={}).status_code == 405
+    response = client.post("/api/jobs", json={})
+    assert response.status_code == 405
+    assert "--cpu-and-cloud" in response.json()["detail"]
+    assert client.get("/api/cloud").json()["disabled"] is True

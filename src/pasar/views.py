@@ -296,6 +296,7 @@ def status_view(daemon, now: float, projection: dict) -> dict:
     return {
         "now": now,
         "version": daemon.version,
+        "local_gpu": daemon.executor is not None,
         "mem_total": daemon.sample.mem_total,
         "mem_available": daemon.sample.mem_available,
         "psi_some_avg10": daemon.sample.psi_some_avg10,

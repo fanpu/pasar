@@ -9,7 +9,7 @@
   import type { CpuSnapshot, GpuSeries, JobView, ModalQueueSnapshot, StatusView } from "../lib/types";
 
   interface Props {
-    // null on a host with no GPU scheduler.
+    // null on a host with no local GPU.
     status: StatusView | null;
     jobs: JobView[];
     gpu: GpuSeries | null;

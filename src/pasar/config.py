@@ -52,16 +52,24 @@ class CloudTarget:
     # fix — set `provider =` on every member of the group — when that inherited name turns out
     # not to be a provider pasar has.
     provider_from_group: bool = False
+    # Require a fresh provider balance and reserve the whole attempt against free credit.
+    credits_only: bool = False
 
 
 def _cloud_target(name: str, raw: dict) -> CloudTarget:
     known_keys = {"budget", "provider", "profile", "owner", "group", "max_running",
                   "timeout_factor", "max_runtime", "approval_ttl", "env_passthrough", "volumes",
                   "bundle_max", "data_max", "base_image", "rates", "probe_past_budget",
-                  "max_job_cost"}
+                  "max_job_cost", "credits_only"}
     unknown = sorted(set(raw) - known_keys)
     if unknown:
         raise ValueError(f"unknown config keys in cloud target {name!r}: {', '.join(unknown)}")
+
+    credits_only = raw.get("credits_only", False)
+    if credits_only is not True and credits_only is not False:
+        raise ValueError(f"cloud target {name!r} needs a boolean credits_only")
+    if credits_only and raw.get("probe_past_budget"):
+        raise ValueError(f"cloud target {name!r} cannot combine credits_only and probe_past_budget")
 
     budget = raw.get("budget") or {}
     if "daily" not in budget and "monthly" not in budget:
@@ -110,6 +118,7 @@ def _cloud_target(name: str, raw: dict) -> CloudTarget:
         rates={k: float(v) for k, v in (raw.get("rates") or {}).items()},
         probe_past_budget=bool(raw.get("probe_past_budget", False)),
         max_job_cost=max_job_cost,
+        credits_only=credits_only,
     )
 
 
@@ -249,6 +258,8 @@ def load_config(path: Path | None = None) -> Config:
         if group in cfg.clouds:
             raise ValueError(f"group {group!r} has the same name as a cloud target, so `--on "
                              f"{group}` would be ambiguous")
+        if len({t.credits_only for t in members}) > 1:
+            raise ValueError(f"all targets in group {group!r} must agree on credits_only")
         providers = {t.provider for t in members}
         if len(providers) > 1:
             raise ValueError(f"group {group!r} mixes providers ({', '.join(sorted(providers))}); "

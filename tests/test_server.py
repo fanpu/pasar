@@ -1,8 +1,10 @@
 import asyncio
 
 import pytest
+from fastapi.testclient import TestClient
 
 from pasar import server
+from pasar.cli import ApiError, build_parser, choose_machine
 from pasar.config import DEFAULT_ADDRESS, CloudTarget, Config
 from pasar.server import build, split_bind, tick_and_housekeep, uvicorn_servers
 
@@ -26,6 +28,41 @@ def test_build_hands_the_daemon_its_providers(tmp_path, monkeypatch):
     cfg = Config(data_dir=str(tmp_path), mascot_dir=str(tmp_path / "m"), clouds={"modal": cloud})
     daemon, _app = build(cfg)
     assert "modal" in daemon.executors
+
+
+def test_cpu_and_cloud_scheduler_routes_group_jobs_and_rejects_local_gpu(tmp_path, monkeypatch):
+    from tests.fakes_cloud import FakeProvider
+
+    cloud = CloudTarget(name="demo", provider="modal", group="modal", daily_budget=10,
+                        monthly_budget=10, rates={"gpu_hour_cost_l4": 0.8})
+    provider = FakeProvider()
+    monkeypatch.setattr(server, "build_providers", lambda cfg, data: {"demo": provider})
+    monkeypatch.setattr(server, "Probe", lambda: pytest.fail("local GPU probe"))
+    monkeypatch.setattr(server, "SystemdExecutor", lambda: pytest.fail("systemd"))
+    cfg = Config(data_dir=str(tmp_path / "data"), clouds={"demo": cloud})
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    queue = tmp_path / "pasar" / "cpu"
+    queue.mkdir(parents=True)
+    (queue / "memory.json").write_text('{"memory_bytes":1073741824}')
+    daemon, app = build(cfg, local_gpu=False)
+    client = TestClient(app, base_url="http://localhost")
+    assert client.get("/api/cpu").json()["gpu_dashboard"]
+    cpu = client.post("/api/cpu/jobs", json={"argv": ["true"], "cwd": str(tmp_path),
+                                             "time": "1m"})
+    assert cpu.status_code == 422 and "--mem" in cpu.json()["detail"]
+    cluster = client.get("/api/cluster").json()
+    assert cluster["machines"][0]["snapshot"]["status"]["local_gpu"] is False
+    args = build_parser().parse_args(["submit", "--on", "any", "--time", "1h", "--", "true"])
+    with pytest.raises(ApiError, match="no reachable machine"):
+        choose_machine(cluster, args)
+    body = {"command": "true", "cwd": str(tmp_path), "time": "10m"}
+    local = client.post("/api/jobs", json=body)
+    assert local.status_code == 422 and "no local GPU" in local.json()["detail"]
+    # An unaffordable L4 must reach the cloud cost check, before packaging or launch.
+    refused = client.post("/api/jobs", json={**body, "target": "modal", "gpu": "L4",
+                                            "max_cost": 0.001})
+    assert refused.status_code == 422 and "--max-cost" in refused.json()["detail"]
+    assert not daemon.store.list_jobs() and not provider.boxes
 
 
 def test_tick_and_housekeep_survives_a_tick_exception(caplog):

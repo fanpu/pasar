@@ -6,8 +6,8 @@ import * as api from "../lib/api";
 import { AllJobs } from "../lib/alljobs.svelte";
 import { mascot } from "../lib/mascot.svelte";
 import { router } from "../lib/router.svelte";
-import { job, jobDetail, status } from "./fixtures";
-import { awaitingFresh, cloudBlock } from "./fixtures/cloud";
+import { job, jobDetail, NOW, status } from "./fixtures";
+import { awaitingFresh, cloudBlock, cloudJobView } from "./fixtures/cloud";
 
 vi.mock("../lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/api")>();
@@ -245,6 +245,35 @@ describe("App", () => {
   });
 
   describe("the cloud card", () => {
+    it("keeps CPU and Modal activity, approvals and training metrics without a local GPU", async () => {
+      const run = cloudJobView({ id: 203, name: "remote-training", state: "running",
+        start_time: NOW - 300, spans: [[NOW - 300, null, null]] });
+      const routes: Record<string, unknown> = {
+        "/api/cpu": { gpu_dashboard: true, capacity: { max_jobs: 2, threads_per_job: 1 }, host: null, jobs: [] },
+        "/api/modal-queue": { accounts: [{ name: "profile", aliases: [], targets: [run.cloud!.target], limit: 10,
+          holders: [{ name: run.name, pasar_job_id: run.id, since: run.start_time }], waiters: [] }] },
+        "/api/jobs/203/events": [0.8, 0.3].map((loss, step) =>
+          ({ attempt: 1, ts: NOW - 2 + step, kind: "progress", step, payload: { loss } })),
+      };
+      vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(routes[url] ?? {}),
+        { status: url in routes ? 200 : 404 }));
+      vi.mocked(api.getJob).mockResolvedValue(jobDetail({ id: run.id, name: run.name, state: run.state, cloud: run.cloud }));
+      const { container } = render(App);
+      FakeEventSource.last!.emit({ status: status({ local_gpu: false, pool: 0, free: 0 }),
+        jobs: [awaitingFresh, run], cloud: cloudBlock({ awaiting: [awaitingFresh], needs_time: [], recent: [] }) });
+      expect(await screen.findByText("CPU slots")).toBeInTheDocument();
+      expect(await screen.findByText("Modal GPUs")).toBeInTheDocument();
+      expect(screen.getByText("Awaiting your OK")).toBeInTheDocument();
+      expect(screen.queryByText("GPU memory pool")).toBeNull();
+      expect(screen.queryByRole("button", { name: "+ submit" })).toBeNull();
+      expect(screen.getByText("slots over time")).toBeInTheDocument();
+      const bar = container.querySelector<SVGGElement>('g[data-lane="Modal"] .blk')!;
+      await fireEvent.click(bar);
+      const drawer = screen.getByRole("dialog");
+      expect(await within(drawer).findByRole("img", { name: /loss: latest 0.300/ })).toBeInTheDocument();
+      expect(api.getGpu).not.toHaveBeenCalled();
+    });
+
     it("sits between the tiles and the schedule when the snapshot has a cloud block", async () => {
       render(App);
       FakeEventSource.last!.emit({ status: status(), jobs: [awaitingFresh], cloud: cloudBlock() });

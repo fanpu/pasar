@@ -8,6 +8,11 @@ you propose cloud work to the user, and again before you submit any.
 (today, Modal) instead of the local GB10. The job keeps the same record, logs, progress,
 checkpoints, `pasar wait` and `pasar cancel` as a local one. It also costs real money.
 
+Run `pasar cloud` to see which targets and groups the connected daemon serves. If a group
+is named `modal`, use `--on modal`. Pasar chooses an account for you. A dashboard showing
+Modal activity alone does not establish that the daemon accepts cloud submissions.
+On hosts without a local GPU, `pasard --cpu-and-cloud` serves CPU and cloud jobs.
+
 ## The rules
 
 - **Submit to the cloud only with the user's explicit go-ahead for this work.** Proposing is

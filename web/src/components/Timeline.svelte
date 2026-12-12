@@ -28,6 +28,8 @@
     cpuSlots?: number;
     // False on a host with no GPU: the memory chart is left out and only the lanes are drawn.
     gpuChart?: boolean;
+    // A cloud-only scheduler still serves native cloud attempts from /api/jobs.
+    jobHistory?: boolean;
     // In a cluster, every machine (self first) in place of `pool`, `cpuSlots` and `gpuChart`:
     // each GPU machine gets its own memory chart and each machine its own CPU lane. Jobs then
     // carry their `machine`. `pool` is null on a machine without a GPU.
@@ -35,7 +37,7 @@
     // All Modal accounts share a lane with their Pasar attempts.
     modal?: ModalQueueSnapshot | null;
   }
-  let { jobs, pool, now, onopen, onmodal, dim, dimModal, cpuSlots = 0, gpuChart = true, machines, modal = null }: Props = $props();
+  let { jobs, pool, now, onopen, onmodal, dim, dimModal, cpuSlots = 0, gpuChart = true, jobHistory, machines, modal = null }: Props = $props();
 
   const hosts = $derived<{ name: string | null; self: boolean; pool: number | null; cpuSlots: number }[]>(
     machines ?? [{ name: null, self: true, pool: gpuChart ? pool : null, cpuSlots }],
@@ -108,7 +110,7 @@
   let fetchSeq = 0;
   $effect(() => {
     const a = t0, b = Math.min(t1, now);
-    if (!gpuChart || a >= now - LIVE_HISTORY) return;
+    if (!(jobHistory ?? gpuChart) || a >= now - LIVE_HISTORY) return;
     if (fetched && fetched.t0 <= a && fetched.t1 >= b) return;
     const pad = (b - a) / 2;
     const range = { t0: Math.floor(a - pad), t1: Math.ceil(b + pad) };

@@ -42,7 +42,7 @@
     machines?: string[];
   }
   let {
-    jobs, now, selected, onopen, finishedCpu = [],
+    jobs, pool, now, selected, onopen, finishedCpu = [],
     filter = EMPTY_FILTER, total = jobs.length, counts = ZERO_COUNTS, known = { tags: [], by: [] },
     sourceJobs = jobs, sparks = {}, onfilter = () => {}, machines = [],
   }: Props = $props();
@@ -438,7 +438,11 @@
     {:else}
       <div class="empty">
         <img src={mascot.pick("idle")} alt="" width="72" height="72" />
-        <p>No jobs yet. Try  pasar submit --time 10m -- python train.py</p>
+        {#if pool > 0}
+          <p>No jobs yet. Try  pasar submit --time 10m -- python train.py</p>
+        {:else}
+          <p>No jobs yet.</p>
+        {/if}
       </div>
     {/if}
   {:else}

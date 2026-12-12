@@ -372,11 +372,11 @@ class ModalProvider:
             return None
         return refused[0]
 
-    def _modal_app(self):
+    def _modal_app(self, *, create: bool = True):
         with self._lock:
             if self._app is not None:
                 return self._app
-        app = self.sdk.App.lookup(f"pasar-{self.target.name}", create_if_missing=True,
+        app = self.sdk.App.lookup(f"pasar-{self.target.name}", create_if_missing=create,
                                   client=self.client)
         with self._lock:
             self._app = self._app or app
@@ -393,7 +393,11 @@ class ModalProvider:
 
     def _find(self, handle: str):
         """The sandbox carrying this handle in its tags, or None if Modal has forgotten it."""
-        for sb in self.sdk.Sandbox.list(app_id=self._modal_app().app_id,
+        try:
+            app = self._modal_app(create=False)
+        except self.sdk.exception.NotFoundError:
+            return None
+        for sb in self.sdk.Sandbox.list(app_id=app.app_id,
                                         tags={HANDLE_TAG: handle}, client=self.client):
             return sb
         return None
@@ -615,7 +619,12 @@ class ModalProvider:
         """Every sandbox this target still has running, by pasar's handle. Only running ones: a
         sandbox that has already ended is not a stray anybody needs to go and terminate."""
         found = []
-        for sb in self.sdk.Sandbox.list(app_id=self._modal_app().app_id,
+        # Reconciliation may run before the account has ever launched a job.
+        try:
+            app = self._modal_app(create=False)
+        except self.sdk.exception.NotFoundError:
+            return []
+        for sb in self.sdk.Sandbox.list(app_id=app.app_id,
                                         tags={TARGET_TAG: self.target.name}, client=self.client):
             tags = sb.get_tags()
             handle = tags.get(HANDLE_TAG)
