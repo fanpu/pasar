@@ -92,3 +92,27 @@ def test_cpu_pct_sums_descendants_and_is_null_for_a_shared_pid(tmp_path):
     jobs = _by_name(recorder)
     assert [jobs[name]["cpu_pct"] for name in ("shared-a", "shared-b", "alone")] == [None, None, 100]
     assert recorder.host()["cpu_pct"] == (17.0 - 11.0) / (8 * 2) * 100
+
+
+def test_legacy_ticket_label_is_display_only(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from pasar.api import create_cpu_app
+    from pasar.config import Config
+
+    recorder = _recorder(tmp_path, 1234)
+    waiting = recorder.directory / "waiting"
+    waiting.mkdir(parents=True, exist_ok=True)
+    (recorder.directory / "allocate.lock").touch()
+    ticket = waiting / "00000000000000000123-1-abc"
+    labels = tmp_path / "labels.json"
+    monkeypatch.setenv("PASAR_JOB_LABELS_FILE", str(labels))
+    labels.write_text(json.dumps({"version": 1, "labels": {}, "legacy_cpu_tickets": {
+        ticket.name: {"project": "demo", "name": "Width 4 · pending seeds 2–9"}}}))
+    with ticket.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        recorder.sample()
+        client = TestClient(create_cpu_app(Config(), allowed_hosts=["testserver"], cpu_recorder=recorder))
+        [row] = client.get("/api/cpu").json()["jobs"]
+        assert row["project"] == "demo" and row["name"] == "Width 4 · pending seeds 2–9"
+        assert row["run"] is None and ticket.name not in json.dumps(row)
+        assert recorder.jobs()[0]["name"] is None and ticket.read_bytes() == b""

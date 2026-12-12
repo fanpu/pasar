@@ -523,7 +523,7 @@ def create_cpu_app(cfg: Config, *, allowed_hosts: list[str] | None = None,
     return app
 
 
-def _read_job_labels(path: Path) -> dict[tuple[str, str], dict]:
+def _read_job_labels(path: Path) -> dict[tuple[str | None, str], dict]:
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -538,6 +538,16 @@ def _read_job_labels(path: Path) -> dict[tuple[str, str], dict]:
                 continue
             note = entry.get("note")
             out[project, run] = {"name": name, "note": note if isinstance(note, str) and len(note) <= 300 else None}
+    legacy = data.get("legacy_cpu_tickets")
+    for ticket, entry in legacy.items() if isinstance(legacy, dict) else ():
+        if not isinstance(entry, dict):
+            continue
+        project, name, run, note = (entry.get(k) for k in ("project", "name", "run", "note"))
+        if not all(isinstance(v, str) and v.strip() and len(v) <= 200 for v in (project, name)):
+            continue
+        out[None, ticket] = {"project": project, "name": name,
+                             "run": run if isinstance(run, str) and len(run) <= 200 else None,
+                             "question": note if isinstance(note, str) and len(note) <= 300 else None}
     return out
 
 
@@ -550,7 +560,7 @@ class _JobLabels:
 
     def get(self, project: str | None, run: str | None) -> dict | None:
         path = os.environ.get("PASAR_JOB_LABELS_FILE")
-        if not path or project is None or run is None:
+        if not path or run is None:
             return None
         try:
             stat = os.stat(path)
@@ -569,7 +579,7 @@ def _modal_identity(row: dict) -> dict:
     labels = _cpu_identity(row)
     source = row.get("source") or row.get("client") or labels["project"]
     since = row.get("since")
-    shown = _job_labels.get(labels["project"], labels["run"]) or {}
+    shown = (_job_labels.get(labels["project"], labels["run"]) if labels["project"] else None) or {}
     identity = {"name": shown.get("name") or labels["name"] or labels["run"], "run": labels["run"],
                 "note": shown.get("note"), "project": labels["project"],
                 "source": source if isinstance(source, str) else None,
@@ -645,7 +655,11 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         jobs = []
         for job in rows:
             record = started.get(job["id"])
-            if shown := _job_labels.get(job["project"], job["run"]):
+            if job["state"] == "queued" and not any(job[k] for k in ("project", "name", "run")):
+                key = (recorder.record(job["id"]) or {}).get("key", "")
+                if key.startswith("ticket:"):
+                    job = {**job, **(_job_labels.get(None, key[7:]) or {})}
+            elif job["project"] and (shown := _job_labels.get(job["project"], job["run"])):
                 job = {**job, "name": shown["name"], "question": shown["note"] or job["question"]}
             # `origin`: the machine a job was sent from. `logs`: GET .../logs has its output.
             jobs.append({**job, "origin": (record or {}).get("origin") or None,
