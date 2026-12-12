@@ -1,6 +1,7 @@
 """HTTP API. Handlers that read or change GPU scheduler state run on the daemon's event loop."""
 
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -30,7 +31,9 @@ from pasar.daemon import UNSET, Conflict, Daemon, NotFound
 from pasar.guide import load_guide
 from pasar.mascot import manifest, resolve, resolve_builtin, resolve_job
 from pasar.metrics import Prometheus
+from pasar.modal_history import ModalRecorder, pasar_job_id
 from pasar.models import TERMINAL, JobSpec, State
+from pasar.queue_detail import queue_detail
 from pasar.spend import Spend
 from pasar.units import parse_duration, parse_size
 from pasar.views import (
@@ -275,6 +278,7 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
                allowed_hosts: list[str] | None = None, webui_dir: Path | None = None,
                shutdown: asyncio.Event | None = None,
                cpu_recorder: CpuRecorder | None = None,
+               modal_recorder: ModalRecorder | None = None,
                cluster: Cluster | None = None) -> FastAPI:
     cfg = daemon.cfg
     app = _new_app(cfg, allowed_hosts)
@@ -509,18 +513,19 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
         return {"deleted": True}
 
     _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=True, recorder=cpu_recorder,
-                          cluster=cluster, snapshot=snapshot, submit_gpu=submit)
+                          modal_recorder=modal_recorder, cluster=cluster, snapshot=snapshot, submit_gpu=submit)
     return app
 
 
 def create_cpu_app(cfg: Config, *, allowed_hosts: list[str] | None = None,
                    webui_dir: Path | None = None,
                    cpu_recorder: CpuRecorder | None = None,
+                   modal_recorder: ModalRecorder | None = None,
                    cluster: Cluster | None = None) -> FastAPI:
     """Serve the CPU queue dashboard without starting a GPU scheduler or opening its database."""
     app = _new_app(cfg, allowed_hosts)
     _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=False, recorder=cpu_recorder,
-                          cluster=cluster)
+                          modal_recorder=modal_recorder, cluster=cluster)
     return app
 
 
@@ -559,17 +564,20 @@ class _JobLabels:
     def __init__(self):
         self._key, self._labels = None, {}
 
-    def get(self, project: str | None, run: str | None) -> dict | None:
+    def read(self) -> dict:
         path = os.environ.get("PASAR_JOB_LABELS_FILE")
-        if not path or run is None:
-            return None
+        if not path:
+            return {}
         try:
             stat = os.stat(path)
         except OSError:
-            return None
+            return {}
         if (key := (path, stat.st_mtime_ns, stat.st_size)) != self._key:
             self._key, self._labels = key, _read_job_labels(Path(path))
-        return self._labels.get((project, run))
+        return self._labels
+
+    def get(self, project: str | None, run: str | None) -> dict | None:
+        return self.read().get((project, run)) if run is not None else None
 
 
 _job_labels = _JobLabels()
@@ -585,10 +593,7 @@ def _modal_identity(row: dict) -> dict:
                 "note": shown.get("note"), "project": labels["project"],
                 "source": source if isinstance(source, str) else None,
                 "since": since if isinstance(since, int | float) and not isinstance(since, bool) else None}
-    job = row.get("job")
-    if (row.get("client") == "pasar" and isinstance(source, str)
-            and source.startswith("pasar:") and source.removeprefix("pasar:").strip()
-            and type(job) is int and job > 0):
+    if (job := pasar_job_id(row)) is not None:
         identity["pasar_job_id"] = job
     return identity
 
@@ -615,7 +620,7 @@ def _wait_reasons(held: int, slots: int, limits: list[int],
 
 def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, gpu_dashboard: bool,
                           recorder: CpuRecorder | None, cluster: Cluster | None = None,
-                          snapshot=None, submit_gpu=None):
+                          modal_recorder: ModalRecorder | None = None, snapshot=None, submit_gpu=None):
     recorder = CpuRecorder() if recorder is None else recorder
     cluster = Cluster(cfg.cluster) if cluster is None else cluster
     spend = Spend()
@@ -843,7 +848,7 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         return {"deleted": True}
 
     @app.get("/api/modal-queue")
-    def modal_queue():
+    def modal_queue(history_version: str = ""):
         """Each Modal account's shared running-job cap: who holds a lease and who waits."""
         limit = modal_accounts.LIMIT
 
@@ -872,7 +877,36 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
                         rows.append(other)
         except (OSError, ValueError):
             raise HTTPException(503, "Cannot read the Modal queue") from None
-        return {"accounts": rows}
+        history = modal_recorder.history() if modal_recorder else []
+        if not history:
+            return {"accounts": rows}
+        # A display label may have changed since a job finished. Read the map once per poll.
+        labels = _job_labels.read()
+        for job in history:
+            if shown := labels.get((job["project"], job["run"])):
+                job.update(name=shown["name"], note=shown["note"])
+        # The live queue changes every few seconds. Avoid resending a month of identical bars.
+        version = hashlib.sha256(json.dumps(history).encode()).hexdigest()
+        result = {"accounts": rows, "history_version": version}
+        if history_version != version:
+            result["history"] = history
+        return result
+
+    @app.get("/api/cpu/jobs/{job_id}/detail")
+    def cpu_detail(job_id: int):
+        return JSONResponse(queue_detail(_cpu_job(job_id), remote.find("cpu", job_id)),
+                            headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/modal-queue/detail")
+    def modal_detail(project: str, run: str):
+        # A registry entry alone never makes a project's other runs visible.
+        queue = modal_queue()
+        jobs = [j for a in queue["accounts"] for j in a["holders"] + a["waiters"]]
+        jobs.extend(queue.get("history", []))
+        for job in jobs:
+            if job.get("project") == project and job.get("run") == run and "pasar_job_id" not in job:
+                return JSONResponse(queue_detail({**job, "modal": True}), headers={"Cache-Control": "no-store"})
+        raise HTTPException(404, "Modal job is no longer in the queue or history")
 
     async def _or_none(read):
         try:

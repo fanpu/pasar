@@ -20,6 +20,7 @@ from pasar.daemon import Daemon
 from pasar.db import Store
 from pasar.executor.systemd import SystemdExecutor
 from pasar.metrics import MetricsRecorder, Prometheus
+from pasar.modal_history import ModalRecorder
 from pasar.probes import Probe
 
 log = logging.getLogger("pasard")
@@ -34,7 +35,8 @@ def split_bind(bind: str) -> tuple[str, int]:
 
 
 def build(cfg: Config, wake=lambda: None, shutdown: asyncio.Event | None = None,
-          cpu_recorder: CpuRecorder | None = None, cluster: Cluster | None = None):
+          cpu_recorder: CpuRecorder | None = None, cluster: Cluster | None = None,
+          modal_recorder: ModalRecorder | None = None):
     data = Path(cfg.data_dir)
     (data / "jobs").mkdir(parents=True, exist_ok=True)
     store = Store(data / "pasar.db")
@@ -43,7 +45,7 @@ def build(cfg: Config, wake=lambda: None, shutdown: asyncio.Event | None = None,
     daemon = Daemon(cfg, store, SystemdExecutor(), Probe(), data, metrics=metrics,
                     providers=build_providers(cfg, data))
     return daemon, create_app(daemon, prom=prom, wake=wake, shutdown=shutdown,
-                              cpu_recorder=cpu_recorder, cluster=cluster)
+                              cpu_recorder=cpu_recorder, cluster=cluster, modal_recorder=modal_recorder)
 
 
 class _Server(uvicorn.Server):
@@ -100,15 +102,17 @@ async def serve(cfg: Config, *, cpu_only: bool = False) -> None:
     wakeup = asyncio.Event()
     shutdown = asyncio.Event()
     recorder = CpuRecorder()
+    modal_recorder = ModalRecorder()
     cluster = Cluster(cfg.cluster)
     if cpu_only or sys.platform == "darwin":
-        app = create_cpu_app(cfg, cpu_recorder=recorder, cluster=cluster)
+        app = create_cpu_app(cfg, cpu_recorder=recorder, cluster=cluster, modal_recorder=modal_recorder)
         daemon = None
     else:
         daemon, app = build(cfg, wake=wakeup.set, shutdown=shutdown, cpu_recorder=recorder,
-                            cluster=cluster)
+                            cluster=cluster, modal_recorder=modal_recorder)
         daemon.reconcile()
     recorder.start()
+    modal_recorder.start()
 
     addresses = cfg.addresses()
     servers = uvicorn_servers(app, addresses)
@@ -133,6 +137,7 @@ async def serve(cfg: Config, *, cpu_only: bool = False) -> None:
         tasks = [_schedule(daemon, cfg.tick, wakeup, shutdown)] if daemon is not None else []
         await asyncio.gather(*tasks, cluster.run(shutdown), *(s.serve() for s in servers))
     finally:
+        modal_recorder.stop()
         recorder.stop()
         for sig in SHUTDOWN_SIGNALS:
             running_loop.remove_signal_handler(sig)

@@ -220,3 +220,24 @@ def test_display_labels_rename_queue_rows_without_touching_tickets(tmp_path, mon
     finally:
         for ticket in tickets:
             ticket.release()
+
+
+def test_queue_history_keeps_live_accounts_and_refreshes_changed_labels(tmp_path, monkeypatch, clock):
+    from pasar.modal_history import ModalRecorder
+
+    history = ModalRecorder(path=tmp_path / "history.db", clock=clock)
+    history.import_history([{"account": "p1", "project": "demo", "run": "R-2",
+                             "since": 800, "ended_at": 950}])
+    labels = tmp_path / "labels.json"
+    monkeypatch.setenv("PASAR_JOB_LABELS_FILE", str(labels))
+    client = TestClient(create_cpu_app(Config(), allowed_hosts=["testserver"], modal_recorder=history))
+    first = client.get("/api/modal-queue").json()
+    assert first["history"][0]["name"] == "R-2"
+    params = {"history_version": first["history_version"]}
+    again = client.get("/api/modal-queue", params=params).json()
+    assert "history" not in again and again["accounts"] == first["accounts"]
+    labels.write_text('{"version":1,"labels":{"demo":{"R-2":{"name":"Train"}}}}')
+    updated = client.get("/api/modal-queue", params=params).json()
+    assert updated["history"][0]["name"] == "Train"
+    assert updated["history_version"] != first["history_version"]
+    assert client.get("/api/cluster").json()["machines"][0]["modal"] == updated
