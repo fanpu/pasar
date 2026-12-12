@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { fmtGib, gib, dur, hm, metric, reasonLabel } from "../lib/format";
+  import { ago, fmtGib, gib, dur, hm, metric, reasonLabel } from "../lib/format";
   import { jobColor } from "../lib/colors";
   import { jobKey } from "../lib/cluster";
   import { cpuRamRequest } from "../lib/cpujobs";
@@ -18,6 +18,7 @@
 
   interface Props {
     jobs: JobView[];
+    finishedCpu?: JobView[];
     pool: number;
     now: number;
     // `jobKey` of the job whose panel is open.
@@ -41,11 +42,13 @@
     machines?: string[];
   }
   let {
-    jobs, now, selected, onopen,
+    jobs, now, selected, onopen, finishedCpu = [],
     filter = EMPTY_FILTER, total = jobs.length, counts = ZERO_COUNTS, known = { tags: [], by: [] },
     sourceJobs = jobs, sparks = {}, onfilter = () => {}, machines = [],
   }: Props = $props();
 
+  let historyOpen = $state(false);
+  let historyLimit = $state(20);
   const active = $derived(isActive(filter));
 
   // Jobs carrying the single active tag, out of the *full* source list — not `jobs` (the rows
@@ -258,6 +261,7 @@
     else onopen(job.id);
   }
   function onActivate(e: KeyboardEvent, job: JobView): void {
+    if (e.target !== e.currentTarget) return;
     if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
       e.preventDefault(); // stop Space from scrolling the page
       open(job);
@@ -424,7 +428,9 @@
     {/key}
   {/if}
   {#if jobs.length === 0}
-    {#if active}
+    {#if finishedCpu.length}
+      <p class="small dim">No active jobs{active ? " match" : ""}.</p>
+    {:else if active}
       <div class="empty">
         <p>No jobs match.</p>
         <button class="btn" type="button" onclick={() => onfilter(EMPTY_FILTER, false)}>clear</button>
@@ -476,9 +482,36 @@
       {/snippet}
     </JobsLayout>
   {/if}
+  {#if finishedCpu.length}
+    <details bind:open={historyOpen}>
+      <summary class="small dim">Finished CPU jobs ({finishedCpu.length})</summary>
+      {#if historyOpen}
+        <div class="history">
+          {#each finishedCpu.slice(0, historyLimit) as job (jobKey(job))}
+            <button type="button" onclick={() => open(job)}>
+              <JobChip id={job.id} machine={job.machine} />
+              <b>{job.name}</b>
+              <span class="small dim">{job.submitter}</span>
+              <span class="spacer"></span>
+              <span class="small dim">{dur(job.run_time)} · {ago(job.end_time!, now)}</span>
+            </button>
+          {/each}
+          {#if finishedCpu.length > historyLimit}
+            <button type="button" onclick={() => historyLimit += 20}>Show more</button>
+          {/if}
+        </div>
+      {/if}
+    </details>
+  {/if}
 </div>
 
 <style>
+  summary { margin-top: 10px; cursor: pointer; }
+  .history { margin-top: 6px; max-height: 340px; overflow: auto; }
+  .history button { display: flex; align-items: center; width: 100%; gap: 8px; flex-wrap: wrap;
+    padding: 6px; overflow-wrap: anywhere; background: none; border: 0; text-align: left; color: inherit; }
+  .history button:hover { background: #fff6f9; }
+  .history button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   th.sorted { color: var(--accent-ink); }
   .hcell { background: none; border: 0; padding: 0; margin: 0; font: inherit; text-transform: inherit; letter-spacing: inherit; color: inherit; cursor: pointer; }
   .arr { font-size: 10px; margin-left: 3px; }

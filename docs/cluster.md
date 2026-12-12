@@ -148,6 +148,16 @@ configured on one machine, and `--on <target>` on another machine looks the targ
 `/api/cluster` and sends the submission to the machine that has it. Pasar cannot see another
 machine's config, so it cannot detect the same account configured twice. Configure it once.
 
+The schedule combines all mapped Modal accounts in one lane. Hover over a bar for the
+account or select it for job details from the machine that ran it. If a spend tracker is
+configured, expand the job count in the account's billing row to see active jobs.
+
+The daemon checks external Modal leases every four seconds and keeps the latest 20,000
+finished leases for up to 30 days. It records the last time it saw the lease as the end
+time. A job that runs entirely between samples can be missed. Pasar's own GPU jobs keep
+their original attempt history. See [saved project metrics and logs](cpu.md#saved-project-metrics-and-logs)
+to let the dashboard read execution times and output from a launcher.
+
 ## What is not attempted
 
 - Moving a running job between machines. To move one, cancel it and submit it again with

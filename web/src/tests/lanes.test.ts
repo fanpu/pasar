@@ -31,7 +31,7 @@ it("leaves a RAM-blocked CPU job off the timeline and projects a smaller job int
 });
 
 describe("cloudLanes", () => {
-  it("groups attempts into one lane per account, named and sorted", () => {
+  it("groups unmapped cloud targets into separate lanes, named and sorted", () => {
     const lanes = cloudLanes([
       cloudJobView({ id: 1, state: "completed", spans: [[NOW - 3600, NOW - 1800, "completed"]] }, { target: "modal-b", owner: "Second" }),
       cloudJobView({ id: 2, state: "completed", spans: [[NOW - 5000, NOW - 4000, "completed"]] }, { target: "modal-a", owner: "First" }),
@@ -119,7 +119,7 @@ describe("cloudLanes", () => {
   });
 });
 
-describe("Modal account lanes", () => {
+describe("shared Modal lane", () => {
   const lease = { name: "train", project: "demo", source: "pasar:fast", since: NOW - 100, pasar_job_id: 7 };
   const other = { name: "train", project: "demo", source: "external", since: NOW - 100 };
   const account: ModalAccount = {
@@ -136,7 +136,8 @@ describe("Modal account lanes", () => {
     const lanes = cloudLanes([run, ended], NOW, T0, T1, { accounts: [account] });
     expect(lanes).toHaveLength(1);
     const [lane] = lanes;
-    expect(lane).toMatchObject({ target: "Modal · primary", summary: "2/10 running · 1 queued", rows: 2 });
+    expect(lane).toMatchObject({ target: "Modal", summary: "2 running · 1 queued", rows: 2 });
+    expect(lane.bars.every((b) => b.account === "primary")).toBe(true);
     expect(lane.bars.filter((b) => b.modal).map((b) => b.modal)).toEqual([other]);
     expect(lane.bars.filter((b) => !b.modal).map((b) => [b.id, b.kind, b.attempt, b.until])).toEqual([
       [8, "past", 1, null], [7, "past", 1, null], [7, "run", 2, NOW + 500],
@@ -147,7 +148,9 @@ describe("Modal account lanes", () => {
     const snap = { accounts: [account] };
     expect(cloudLanes([], NOW, T0, T1, snap)[0].bars.map((b) => b.modal)).toEqual([lease, other]);
     const idle = { accounts: [{ ...account, holders: [], waiters: [] }] };
-    expect(cloudLanes([ended], NOW, T0, T1, idle)[0].target).toBe("Modal · primary");
+    expect(cloudLanes([ended], NOW, T0, T1, idle)[0]).toMatchObject({
+      target: "Modal", bars: [{ account: "primary", kind: "past" }],
+    });
     expect(cloudLanes([run], NOW, NOW + 10, T1, snap)[0].bars).toHaveLength(1);
     expect(cloudLanes([], NOW, NOW + 10, T1, snap)).toEqual([]);
   });
@@ -162,7 +165,8 @@ describe("Modal account lanes", () => {
     const legacy = { ...account, targets: undefined, holders: [] };
     const alias = cloudJobView({ id: 9, spans: [[NOW - 500, NOW - 100, "completed"]] }, { target: "alternate" });
     const lanes = cloudLanes([alias, ended], NOW, T0, T1, { accounts: [legacy] });
-    expect(lanes.map((l) => l.target)).toEqual(["slow", "Modal · primary"]);
+    expect(lanes.map((l) => l.target)).toEqual(["slow", "Modal"]);
+    expect(lanes[1].bars[0].account).toBe("primary");
   });
 
   it("uses a live job id after target removal and ignores other launchers' source labels", () => {
@@ -170,8 +174,24 @@ describe("Modal account lanes", () => {
     const unrelated = { ...account, name: "unrelated", targets: [],
       holders: [{ ...other, source: "pasar:slow" }] };
     const lanes = cloudLanes([run, ended], NOW, T0, T1, { accounts: [removed, unrelated] });
-    expect(lanes.map((l) => [l.target, l.bars.length])).toEqual([
-      ["Modal · primary", 3], ["Modal · unrelated", 1],
+    expect(lanes).toHaveLength(1);
+    expect(lanes[0]).toMatchObject({ target: "Modal", summary: "2 running · 2 queued", rows: 2 });
+    expect(lanes[0].bars.filter((b) => !b.modal).map((b) => b.account)).toEqual(["primary", "primary", "primary"]);
+    expect(lanes[0].bars.find((b) => b.modal)?.account).toBe("unrelated");
+  });
+
+  it("reuses rows across accounts and filters history before packing the visible window", () => {
+    const history = Array.from({ length: 5000 }, (_, i) => {
+      const since = NOW - 2500 + Math.floor(i / 2);
+      return { ...other, account: `account-${i % 11}`, since, ended_at: since + 1 };
+    });
+    const snap = { accounts: [], history };
+    const [all] = cloudLanes([], NOW, T0, T1, snap);
+    expect(all.rows).toBe(2);
+    expect(all.bars).toHaveLength(history.length);
+    const [slice] = cloudLanes([], NOW, NOW - 3, NOW - 2, snap);
+    expect(slice.bars.map((b) => [b.kind, b.start, b.end, b.row])).toEqual([
+      ["past", NOW - 3, NOW - 2, 0], ["past", NOW - 3, NOW - 2, 1],
     ]);
   });
 
@@ -180,12 +200,13 @@ describe("Modal account lanes", () => {
     const second = { machine: "two", snapshot: { accounts: [{ ...account, name: "secondary", holders: [lease] }] } };
     const jobs = [{ ...run, machine: "one" }, { ...run, machine: "two" }];
     const both = cloudLanes(jobs, NOW, T0, T1, mergeModal([first, second]));
-    expect(both.map((l) => [l.target, l.bars.map((b) => b.key)])).toEqual([
-      ["Modal · primary", ["one:7", "one:7"]], ["Modal · secondary", ["two:7", "two:7"]],
+    expect(both).toHaveLength(1);
+    expect(both[0].bars.map((b) => [b.account, b.key])).toEqual([
+      ["primary", "one:7"], ["secondary", "two:7"], ["primary", "one:7"], ["secondary", "two:7"],
     ]);
     const single = mergeModal([first, { machine: "two", snapshot: null }]);
     expect(cloudLanes(jobs, NOW, T0, T1, single).map((l) => [l.target, l.bars.length])).toEqual([
-      ["fast", 2], ["Modal · primary", 2],
+      ["fast", 2], ["Modal", 2],
     ]);
     const shared = mergeModal([first, { ...first, machine: "two" }]);
     const [lane] = cloudLanes([jobs[0]], NOW, T0, T1, shared);

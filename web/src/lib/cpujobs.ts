@@ -1,5 +1,5 @@
 // The dashboard builds CPU jobs from the pool's leases and tickets (`/api/cpu`).
-// They share the GPU job view but have no logs or exit status.
+// Output, when retained, is fetched separately when a job opens.
 import { fmtGib } from "./format";
 import type { CpuJobRow, CpuSnapshot, JobView } from "./types";
 

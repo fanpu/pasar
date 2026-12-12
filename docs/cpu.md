@@ -23,6 +23,33 @@ When several leases share one process, their CPU use is not shown. After `pasard
 and waiting jobs keep their IDs and start times, and jobs that ended while it was stopped are shown
 as ended at the restart. Jobs continue independently when you close the page or restart `pasard`.
 
+Select a bar on the schedule or a row in Jobs to see the job's timing, CPU slot, thread count
+and requested RAM. Expand the finished CPU list for earlier jobs. Pasar shows the last 64 KiB
+of output for jobs launched with `pasar submit --cpu`. Foreground `pasar cpu run` commands
+send their output to the caller. A released slot tells Pasar when a job ended, but gives no exit
+status.
+
+### Saved project metrics and logs
+
+A launcher can supply saved output for CPU and external Modal jobs. Set `PASAR_PROJECTS_FILE`
+on the daemon to a trusted TOML registry. Every dashboard viewer can read the selected jobs'
+metrics and logs, so register only projects whose output you can share with those viewers.
+
+```toml
+[projects.example]
+path = "/absolute/path/to/example"
+```
+
+Label the queue entry with the matching project name and run ID. For `R-123`, Pasar reads
+`runs/R-123/` under the registered directory. For `P-123`, it reads `pilots/out/P-123/`.
+Pasar reads the last 32 KiB each of `stdout.log` and `stderr.log` and up to the last 4 MiB
+of `metrics.jsonl`. Each metric line uses the form `{"name":"loss","step":42,"value":0.8}`.
+The panel plots up to 64 series with up to 500 points each. If a Modal job has a `modal.json`
+receipt, its `remote_started_at` and `remote_ended_at` values give the execution interval in
+Unix seconds.
+
+### Runtime estimates
+
 Pass `--time` to `pasar cpu run` to show an estimated runtime on the dashboard, in the same format
 as `pasar submit`, for example `--time 2h30m`. The estimate is informational and does not stop the
 command.

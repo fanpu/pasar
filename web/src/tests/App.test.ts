@@ -52,6 +52,38 @@ describe("App", () => {
     vi.unstubAllGlobals();
   });
 
+  it("opens a CPU row and a past Modal bar with their own logs, timing and metrics", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const cpu = { id: 12, name: "Process examples", project: "alpha", run: "R-1", state: "running",
+      started_at: now - 90, ended_at: null, queued_at: null, slot: 0, position: null, threads: 1,
+      est_runtime: null, cpu_pct: null, question: null, limit: null };
+    const past = { account: "test", name: "Train model", source: "external", run: "R-1", project: "beta",
+      since: now - 700, ended_at: now - 10 };
+    const routes: Record<string, unknown> = {
+      "/api/cpu": { gpu_dashboard: false, capacity: { max_jobs: 1, threads_per_job: 1 }, host: null, jobs: [cpu] },
+      "/api/modal-queue": { accounts: [], history: [past] },
+      "/api/cpu/jobs/12/detail": { metrics: {}, logs: "CPU output" },
+      "/api/modal-queue/detail?project=beta&run=R-1": { metrics: { loss: [[0, 0.8], [100, 0.25]] },
+        logs: "Modal output", started_at: now - 600, ended_at: now - 60 },
+    };
+    vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(routes[url] ?? {}),
+      { status: url in routes ? 200 : 404 }));
+    render(App);
+    const table = await screen.findByRole("table", { name: "Jobs" });
+    await fireEvent.click(within(table).getByText("Process examples"));
+    const first = screen.getByRole("dialog", { name: "Process examples" });
+    expect(await within(first).findByText("CPU output")).toBeInTheDocument();
+    expect(within(first).queryByText("Queued")).toBeNull();
+    await fireEvent.keyDown(window, { key: "Escape" });
+    const bar = screen.getByRole("button", { name: /Train model[\s\S]*Modal[\s\S]*ended/ });
+    await fireEvent.keyDown(bar, { key: "Enter" });
+    const second = screen.getByRole("dialog", { name: "Train model" });
+    expect(await within(second).findByText("Modal output")).toBeInTheDocument();
+    expect(within(second).getByText("9m")).toBeInTheDocument();
+    expect(within(second).getByRole("img", { name: /loss: latest 0.250/ })).toBeInTheDocument();
+    expect(api.getJob).not.toHaveBeenCalled();
+  });
+
   it("re-picks the header mascot once the manifest loads, even though the mood state hasn't changed", async () => {
     let resolveManifest!: (m: Record<string, string[]>) => void;
     vi.mocked(api.getMascot).mockReturnValue(

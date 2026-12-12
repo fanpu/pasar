@@ -1,6 +1,6 @@
 // Pure filter/sort model for the job list. The filter itself lives in the page's query string
 // (see router.svelte.ts); this module only parses/serializes it and applies it to a job list.
-import type { JobState, JobView } from "./types";
+import type { JobState, JobView, ModalHistoryJob, ModalQueueJob } from "./types";
 
 export type SortKey = "id" | "name" | "state" | "bid" | "memory" | "time" | "submitted" | "ended" | "by";
 export type StateFilter = "running" | "awaiting" | "queued" | "completed" | "failed" | "cancelled";
@@ -67,13 +67,17 @@ function stateFilterOf(state: JobState): StateFilter {
   return state;
 }
 
-/** `q` matches `#id`/id, name, command or note (case-insensitive substring). `states` (if any)
+/** `q` matches `#id`/id, name, submitter, command or note (case-insensitive substring). `states` (if any)
  * matches the job's bucket from `stateFilterOf`. `tags` requires every listed tag on the job.
  * `by` requires the submitter be one of the listed ones. */
-export function matches(job: JobView, f: Filter): boolean {
+export function matches(job: Pick<JobView, "name" | "command" | "note" | "state" | "tags" | "submitter" | "machine"> & { id?: number }, f: Filter): boolean {
   if (f.q) {
     const q = f.q.toLowerCase();
-    const haystacks = [`#${job.id}`, String(job.id), job.name, job.command, job.note];
+    const haystacks = [job.name, job.command, job.note, job.submitter];
+    if (job.id !== undefined) {
+      haystacks.push(`#${job.id}`, String(job.id));
+      if (job.id < 0) haystacks.push(`#c${-job.id}`);
+    }
     if (!haystacks.some((h) => h.toLowerCase().includes(q))) return false;
   }
   if (f.states.length > 0 && !f.states.includes(stateFilterOf(job.state))) return false;
@@ -81,6 +85,22 @@ export function matches(job: JobView, f: Filter): boolean {
   if (f.by.length > 0 && !f.by.includes(job.submitter)) return false;
   if (f.machines?.length && !f.machines.includes(job.machine ?? "")) return false;
   return true;
+}
+
+/** External leases have a run ID and a project in place of a Pasar id and submitter.
+ * A released lease with no exit status shares the CPU schedule's completed bucket. */
+export function matchesModal(job: ModalQueueJob | ModalHistoryJob, f: Filter): boolean {
+  let state: JobState = "running";
+  if ("ended_at" in job) {
+    if (job.state === "cancelled") state = "cancelled";
+    else if (["failed", "crashed", "timeout", "interrupted"].includes(job.state ?? "")) state = "failed";
+    else state = "completed";
+  }
+  return matches({
+    id: job.pasar_job_id, name: job.name ?? "", command: "", state, tags: [],
+    note: [job.run, job.note, job.project, job.source].filter(Boolean).join(" · "),
+    submitter: job.project ?? "", machine: job.machine,
+  }, f);
 }
 
 export function effectiveSort(f: Filter): Sort {

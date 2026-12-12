@@ -11,7 +11,8 @@
     clampWindow, keyStep, layout, liveWindow, LIVE_HISTORY, tickLabel, tickStep, timeTicks, when,
     WINDOW_AFTER, WINDOW_BEFORE, zoomAround, type BlockKind, type Window,
   } from "../lib/timeline";
-  import type { JobView, ModalQueueSnapshot } from "../lib/types";
+  import type { ModalRow } from "../lib/queuejobs";
+  import type { JobView, ModalHistoryJob, ModalQueueJob, ModalQueueSnapshot } from "../lib/types";
 
   interface Props {
     jobs: JobView[];
@@ -19,9 +20,10 @@
     now: number;
     // `machine` is passed only in a cluster.
     onopen: (id: number, machine?: string) => void;
-    // When given, blocks for a job it returns true for are faded (opacity 0.25) — used to dim
-    // jobs that don't match the current filter without hiding them from the schedule entirely.
+    onmodal?: (row: ModalRow) => void;
+    // Dim jobs outside the current filter while keeping the full schedule visible.
     dim?: (job: JobView) => boolean;
+    dimModal?: (job: ModalQueueJob | ModalHistoryJob) => boolean;
     // Slots in this host's CPU pool: CPU jobs (those with `cpu` set) get a lane with a row each.
     cpuSlots?: number;
     // False on a host with no GPU: the memory chart is left out and only the lanes are drawn.
@@ -30,10 +32,10 @@
     // each GPU machine gets its own memory chart and each machine its own CPU lane. Jobs then
     // carry their `machine`. `pool` is null on a machine without a GPU.
     machines?: { name: string; self: boolean; pool: number | null; cpuSlots: number }[];
-    // Modal slot holders share a lane with Pasar attempts on the same account.
+    // All Modal accounts share a lane with their Pasar attempts.
     modal?: ModalQueueSnapshot | null;
   }
-  let { jobs, pool, now, onopen, dim, cpuSlots = 0, gpuChart = true, machines, modal = null }: Props = $props();
+  let { jobs, pool, now, onopen, onmodal, dim, dimModal, cpuSlots = 0, gpuChart = true, machines, modal = null }: Props = $props();
 
   const hosts = $derived<{ name: string | null; self: boolean; pool: number | null; cpuSlots: number }[]>(
     machines ?? [{ name: null, self: true, pool: gpuChart ? pool : null, cpuSlots }],
@@ -106,7 +108,7 @@
   let fetchSeq = 0;
   $effect(() => {
     const a = t0, b = Math.min(t1, now);
-    if (a >= now - LIVE_HISTORY) return;
+    if (!gpuChart || a >= now - LIVE_HISTORY) return;
     if (fetched && fetched.t0 <= a && fetched.t1 >= b) return;
     const pad = (b - a) / 2;
     const range = { t0: Math.floor(a - pad), t1: Math.ceil(b + pad) };
@@ -136,7 +138,7 @@
     return [...local, ...past.filter((j) => !j.cloud && !live.has(jobKey(j)))];
   });
   const cpuShown = $derived(jobs.filter((j) => j.cpu));
-  // They get a lane per account under it instead, on the same time axis.
+  // Cloud attempts share the chart's time axis in the lanes below.
   const cloudShown = $derived.by(() => {
     const live = jobs.filter((j) => j.cloud);
     if (past.length === 0) return live;
@@ -313,7 +315,7 @@
     return [...cpu, ...cloudLanes(cloudShown, now, t0, t1, modal)];
   });
 
-  // Each lane: a header line naming the account, then one row per attempt running at once.
+  // Each lane has one header and one row per concurrent attempt.
   const LANE_HEAD = 18, ROW_H = 20, ROW_GAP = 3, LANE_PAD = 6, LANES_GAP = 4;
   function rowY(top: number, row: number): number {
     return top + LANE_HEAD + row * (ROW_H + ROW_GAP);
@@ -373,8 +375,21 @@
       : `ran ${when(bar.start, now)}–${when(bar.end, now)}`;
     return [span, of].filter(Boolean).join(" · ");
   }
+  function laneName(lane: Lane, bar: LaneBar): string {
+    return bar.account ? `${lane.target} · ${bar.account}` : lane.target;
+  }
+  function modalLabel(m: ModalQueueJob): string {
+    return [m.name, m.run !== m.name ? m.run : null].filter(Boolean).join(" · ") || "unlabelled job";
+  }
+  function modalTitle(m: ModalQueueJob | ModalHistoryJob, account?: string): string {
+    const details = [modalLabel(m), m.project, m.source !== m.project ? m.source : null, m.machine].filter(Boolean);
+    const span = "ended_at" in m
+      ? `${m.state || "ended"} · ${when(m.since, now)}–${when(m.ended_at, now)}`
+      : m.since === null ? "running" : `running since ${when(m.since, now)}`;
+    return `${details.join(" · ")}\nModal · ${account} · ${span}`;
+  }
   function cloudAria(job: JobView, lane: Lane, bar: LaneBar): string {
-    return `#${jobLabel(job.id, job.machine)} ${job.name} on ${lane.target}, ${attemptLabel(job, bar)}`;
+    return `#${jobLabel(job.id, job.machine)} ${job.name} on ${laneName(lane, bar)}, ${attemptLabel(job, bar)}`;
   }
   function cloudState(job: JobView, bar: LaneBar): string {
     if (job.cpu) return bar.kind === "past" ? "lease released" : bar.kind === "plan" ? `queued · #${job.cpu.position} in line` : "running";
@@ -390,13 +405,14 @@
   }
   function open(job: JobView) {
     if (justDragged) return;
+    hideTip();
     if (job.machine) onopen(job.id, job.machine);
     else onopen(job.id);
   }
-  function onBlockKeydown(e: KeyboardEvent, job: JobView) {
+  function onBlockKeydown(e: KeyboardEvent, activate: () => void) {
     if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
       e.preventDefault(); // stop Space from scrolling the page
-      open(job);
+      activate();
     }
   }
 </script>
@@ -468,9 +484,9 @@
             tabindex="0"
             aria-label={ariaLabel(job, b.kind, b.start, b.end)}
             class="blk"
-            style={dim?.(job) ? "opacity: 0.25" : undefined}
+            class:dimmed={dim?.(job)}
             onclick={() => open(job)}
-            onkeydown={(e) => onBlockKeydown(e, job)}
+            onkeydown={(e) => onBlockKeydown(e, () => open(job))}
             onmousemove={(e) => showTip(e, job, b.kind, b.start, b.end)}
             onmouseleave={hideTip}
           >
@@ -523,15 +539,24 @@
               {@const X = x(bar.start) + 1}
               {@const Y = rowY(top, bar.row)}
               {@const w = Math.max(1.5, x(bar.end) - x(bar.start) - 2)}
-              {@const c = lane.color ?? "#3b8fd9"}
+              {@const colorKey = { id: 0, tags: [m.project || m.source || m.name || "Modal"] }}
               {@const clipId = `tl-mclip-${uid}-${li}-${bi}`}
-              <g class="mblk">
-                <title>{[m.name, m.run && m.run !== m.name ? m.run : null, m.project, m.source, m.machine].filter(Boolean).join(" · ")}{"\n"}{m.since === null ? "running" : `running since ${when(m.since, now)}`}</title>
-                <rect x={X} y={Y} width={w} height={ROW_H} rx={Math.min(7, w / 3)} fill="{c}2e" stroke={c} stroke-width="1.5" />
-                <rect x={X} y={Y} width={Math.min(4, w)} height={ROW_H} rx="2" fill={c} />
+              {@const activate = () => { if (!justDragged) onmodal?.({ ...m, account: bar.account! }); }}
+              <g class="mblk" class:dimmed={dimModal?.(m)}
+                role="button" tabindex="0" aria-label={modalTitle(m, bar.account)}
+                onclick={activate} onkeydown={(e) => onBlockKeydown(e, activate)}>
+                <title>{modalTitle(m, bar.account)}</title>
+                {#if bar.kind === "past"}
+                  {@const muted = mutedJobColor(colorKey)}
+                  <rect x={X} y={Y} width={w} height={ROW_H} rx={Math.min(7, w / 3)} fill={muted.fill} stroke={muted.border} stroke-width="1.5" />
+                {:else}
+                  {@const c = jobColor(colorKey)}
+                  <rect x={X} y={Y} width={w} height={ROW_H} rx={Math.min(7, w / 3)} fill="{c}2e" stroke={c} stroke-width="1.5" />
+                  <rect x={X} y={Y} width={Math.min(4, w)} height={ROW_H} rx="2" fill={c} />
+                {/if}
                 {#if w > 40}
                   <clipPath id={clipId}><rect x={X} y={Y} width={w - 5} height={ROW_H} /></clipPath>
-                  <text clip-path="url(#{clipId})" x={X + 9} y={Y + 14} class="lanelabel">{m.name}</text>
+                  <text clip-path="url(#{clipId})" x={X + 9} y={Y + 14} class="lanelabel" class:past={bar.kind === "past"}>{modalLabel(m)}</text>
                 {/if}
               </g>
             {:else if job}
@@ -548,9 +573,9 @@
                 tabindex="0"
                 aria-label={cloudAria(job, lane, bar)}
                 class="blk"
-                style={dim?.(job) ? "opacity: 0.25" : undefined}
+                class:dimmed={dim?.(job)}
                 onclick={() => open(job)}
-                onkeydown={(e) => onBlockKeydown(e, job)}
+                onkeydown={(e) => onBlockKeydown(e, () => open(job))}
                 onmousemove={(e) => showCloudTip(e, job, lane, bar)}
                 onmouseleave={hideTip}
               >
@@ -612,7 +637,7 @@
   {@const c = ctip.job.cloud!}
   <div class="tip" style="left: {ctip.x}px; top: {ctip.y}px">
     <b>#{jobLabel(ctip.job.id, ctip.job.machine)} {ctip.job.name}</b><br />
-    <span class="dim">{c.gpu} on {ctip.lane.target}</span><br />
+    <span class="dim">{c.gpu} on {laneName(ctip.lane, ctip.bar)}</span><br />
     {cloudState(ctip.job, ctip.bar)} · <span class="dim">{attemptLabel(ctip.job, ctip.bar)}</span><br />
     {cloudCost(ctip.job)}{c.job_cap !== null ? ` · cap ${money(c.job_cap)}` : ""}
   </div>
@@ -630,13 +655,14 @@
   .tlwrap { width: 100%; position: relative; }
   .tl { width: 100%; display: block; cursor: grab; touch-action: pan-y; user-select: none; }
   .tl.dragging { cursor: grabbing; }
-  .tl.dragging .blk { cursor: grabbing; }
+  .tl.dragging .blk, .tl.dragging .mblk { cursor: grabbing; }
   .tl :global(text) { font-family: Nunito, sans-serif; }
   .gridline { stroke: #f4eaef; stroke-width: 1; }
   .hourline { stroke: #f7eff3; }
   .axislabel { font-size: 11px; font-weight: 700; fill: var(--ink-3); }
-  .blk { cursor: pointer; }
-  .blk:focus-visible rect:first-child { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .blk, .mblk { cursor: pointer; }
+  .dimmed { opacity: 0.6; }
+  .blk:focus-visible rect:first-child, .mblk:focus-visible rect:first-of-type { outline: 2px solid var(--accent); outline-offset: 1px; }
   .blklabel { font-size: 12px; font-weight: 800; fill: var(--ink); }
   .blklabel.past { fill: var(--ink-2); }
   .blksub { font-size: 11px; font-weight: 700; fill: var(--ink-2); }

@@ -1,7 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/svelte";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import SpendPanel from "../components/SpendPanel.svelte";
-import type { SpendSnapshot } from "../lib/types";
+import ModalQueue from "../components/ModalQueue.svelte";
+import * as api from "../lib/api";
+import { QueuePoll } from "../lib/queuepoll.svelte";
+import type { ModalQueueSnapshot, SpendSnapshot } from "../lib/types";
 
 const spend: SpendSnapshot = {
   status: "fresh", link: null, month: "2026-01", as_of: 1,
@@ -57,4 +60,29 @@ describe("Spend by project", () => {
     expect(chart.querySelectorAll("polyline")).toHaveLength(1);
     expect(button("Through Jan 1, <$0.01")).toBeInTheDocument();
   });
+});
+
+it("joins queue aliases to one spending row and retains untracked jobs", async () => {
+  const read = vi.spyOn(api, "getSpend").mockResolvedValue(spend);
+  const job = { name: "trainer", project: "demo", source: "external", since: 1 };
+  const snapshot: ModalQueueSnapshot = { accounts: [
+    { name: "profile", aliases: ["workspace"], limit: 10, holders: [job], waiters: [] },
+    { name: "extra", aliases: [], limit: 10, holders: [], waiters: [{ ...job, name: "next" }] },
+  ] };
+  const poll = new QueuePoll<ModalQueueSnapshot>(async () => snapshot, false);
+  const onopen = vi.fn();
+  try {
+    render(ModalQueue, { poll, snapshot, onopen });
+    const expand = await screen.findByRole("button", { name: "workspace · 1 running · 0 queued" });
+    expect(screen.queryByText("trainer")).toBeNull();
+    expect(button("extra · 0 running · 1 queued")).toBeInTheDocument();
+    expect(screen.getByText("No billing data")).toBeInTheDocument();
+    await fireEvent.click(expand);
+    await fireEvent.click(screen.getByText("trainer"));
+    expect(onopen).toHaveBeenCalledWith(expect.objectContaining({ account: "profile", project: "demo" }));
+    await fireEvent.click(expand);
+    expect(screen.queryByText("trainer")).toBeNull();
+  } finally {
+    read.mockRestore();
+  }
 });

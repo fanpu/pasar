@@ -1,6 +1,6 @@
 <script lang="ts">
   import { gib } from "../lib/format";
-  import { JOB_COLORS, jobColor } from "../lib/colors";
+  import { jobColor } from "../lib/colors";
   import { jobLabel } from "../lib/cpujobs";
   import PoolBar from "./PoolBar.svelte";
   import StatTile from "./StatTile.svelte";
@@ -72,13 +72,11 @@
   });
   const hostCpu = $derived(host?.cpu_pct ?? null);
 
-  // Each account has its own cap, so the bar's width is the sum of the caps.
-  const modalCap = $derived(modal?.accounts.reduce((n, a) => n + a.limit, 0) ?? 0);
   const modalRunning = $derived(modal?.accounts.reduce((n, a) => n + a.holders.length, 0) ?? 0);
   const modalQueued = $derived(modal?.accounts.reduce((n, a) => n + a.waiters.length, 0) ?? 0);
-  const modalSegments = $derived((modal?.accounts ?? []).flatMap((a, i) => a.holders.length
-    ? [{ label: `${a.name} ${a.holders.length}/${a.limit}`, color: JOB_COLORS[i % JOB_COLORS.length], percent: pct(a.holders.length, modalCap) }]
-    : []));
+  // The queue can have a launcher-wide cap below the sum of account limits.
+  // Show the mix of active jobs without claiming any free capacity.
+  const modalTotal = $derived(modalRunning + modalQueued);
 </script>
 
 {#if status !== null}
@@ -117,12 +115,20 @@
   </StatTile>
   {#if status === null && modal && modal.accounts.length}
     <StatTile label="Modal GPUs" aside={`${modalQueued} queued`}
-      value={modalRunning} unit={`\u00a0running · account caps total ${modalCap}`}>
-      <PoolBar segments={modalSegments} />
-      <div class="small faint">{modal.accounts.length} accounts · a launcher may also cap jobs across all of them</div>
+      value={modalRunning} unit={"\u00a0running"}>
+      <div class="mix" aria-hidden="true" class:idle={!modalTotal}>
+        <i style:width={pct(modalRunning, modalTotal) + "%"}></i>
+      </div>
+      <div class="small dim">{modalTotal ? `${Math.round(100 * modalRunning / modalTotal)}% of active jobs running` : "No active jobs"}</div>
     </StatTile>
   {:else if status === null}
     <StatTile label="GPU" aside="none on this host" faintAside value="–" />
   {/if}
 </TileGrid>
 {/if}
+
+<style>
+  .mix { height: 12px; margin: 8px 0 6px; border-radius: 99px; overflow: hidden; background: #f5d4df; }
+  .mix.idle { background: #f6eef2; }
+  .mix i { display: block; height: 100%; background: var(--cloud-ic); }
+</style>

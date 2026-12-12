@@ -1,9 +1,7 @@
-// The lanes under the schedule chart, on its own time axis: one per cloud account with an attempt
-// in view, and one for the CPU pool with a row per slot. Neither holds GPU memory, so they stay
-// off the memory chart (see Timeline.svelte) and are drawn here instead.
+// CPU and cloud jobs hold no local GPU memory. They share the schedule's time axis in
+// separate lanes under the memory chart (see Timeline.svelte).
 import { jobKey, modalTargets, targetKey } from "./cluster";
-import { JOB_COLORS } from "./colors";
-import type { EndKind, JobView, ModalQueueSnapshot, ModalQueueJob } from "./types";
+import type { EndKind, JobView, ModalHistoryJob, ModalQueueSnapshot, ModalQueueJob } from "./types";
 
 function keyOf(job: JobView): { key?: string } {
   return job.machine ? { key: jobKey(job) } : {};
@@ -27,40 +25,40 @@ export interface LaneBar {
    * its start), drawn dashed past `now`; `null` once that is behind it, or when the window is
    * not known. Always `null` for a finished attempt. */
   until: number | null;
-  /** Its row within the lane: an account may run several attempts at once. */
+  /** Its row within the lane. Concurrent attempts occupy separate rows. */
   row: number;
   /** How the attempt ended (`spans[i][2]`); `null` while it runs. */
   endKind: EndKind | null;
-  /** Only for a slot holder without a corresponding live Pasar attempt. */
-  modal?: ModalQueueJob;
+  /** The Modal account, including for native Pasar attempts in the shared lane. */
+  account?: string;
+  /** Only for a lease without a corresponding Pasar attempt. */
+  modal?: ModalQueueJob | ModalHistoryJob;
 }
 
 export interface Lane {
   kind: "cloud" | "cpu" | "modal";
   target: string;
-  /** Modal lanes only: the account's colour (as on the Modal tile) and its queue in words. */
-  color?: string;
   summary?: string;
   rows: number;
   bars: LaneBar[];
 }
 
-/** A Modal slot may also appear in Pasar's job history. Group both feeds before assigning
- * rows so overlapping attempts share a single account lane. Keep unmapped targets visible
- * when the queue is unavailable or a target is no longer configured. */
+/** Pack all Modal accounts together so a row can be reused as soon as a job ends.
+ * Keep unmapped targets visible when the queue is unavailable or a target is no
+ * longer configured. */
 export function cloudLanes(jobs: JobView[], now: number, t0: number, t1: number, snap?: ModalQueueSnapshot | null): Lane[] {
   const accounts = snap?.accounts ?? [];
-  const byTarget = new Map<string, LaneBar[]>();
-  const byJob = new Map<string, LaneBar[]>();
-  const byAccount: LaneBar[][] = accounts.map(() => []);
+  const byTarget = new Map<string, string>();
+  const byJob = new Map<string, string>();
+  const modal: LaneBar[] = [];
   const fallback = new Map<string, LaneBar[]>();
-  accounts.forEach((account, i) => {
-    for (const target of modalTargets(account)) byTarget.set(target, byAccount[i]);
+  for (const account of accounts) {
+    for (const target of modalTargets(account)) byTarget.set(target, account.name);
     // A live lease still identifies the account if a target was renamed or removed.
     for (const h of account.holders) {
-      if (h.pasar_job_id !== undefined) byJob.set(jobKey({ id: h.pasar_job_id, machine: h.machine }), byAccount[i]);
+      if (h.pasar_job_id !== undefined) byJob.set(jobKey({ id: h.pasar_job_id, machine: h.machine }), account.name);
     }
-  });
+  }
   for (const job of jobs) {
     const c = job.cloud;
     if (!c) continue;
@@ -71,13 +69,13 @@ export function cloudLanes(jobs: JobView[], now: number, t0: number, t1: number,
       const windowEnd = live && c.approved_seconds !== null ? start + c.approved_seconds : null;
       const until = windowEnd !== null && windowEnd > stop ? windowEnd : null;
       if (Math.max(stop, until ?? stop) <= t0 || start >= t1) return;
-      let bars = account ?? fallback.get(c.target);
+      let bars = account !== undefined ? modal : fallback.get(c.target);
       if (!bars) {
         bars = [];
         fallback.set(c.target, bars);
       }
-      bars.push({ id: job.id, ...keyOf(job), attempt: i + 1, kind: live ? "run" : "past", start, end: stop,
-                       until, row: 0, endKind: endKind ?? null });
+      bars.push({ id: job.id, ...keyOf(job), account, attempt: i + 1, kind: live ? "run" : "past", start, end: stop,
+                  until, row: 0, endKind: endKind ?? null });
     });
   }
   const lanes: Lane[] = [...fallback.entries()]
@@ -86,22 +84,29 @@ export function cloudLanes(jobs: JobView[], now: number, t0: number, t1: number,
       const { placed, rows } = pack(bars);
       return { kind: "cloud" as const, target, rows, bars: placed };
     });
-  accounts.forEach((a, i) => {
-    const bars = byAccount[i];
-    // Snapshots can arrive in either order. Until a live attempt appears, keep its lease.
-    const live = new Set(bars.filter((b) => b.kind === "run").map((b) => b.key ?? String(b.id)));
+  // Snapshots can arrive in either order. Until a live attempt appears, keep its lease.
+  const live = new Set(modal.filter((b) => b.kind === "run").map((b) => b.key ?? String(b.id)));
+  let running = 0, queued = 0;
+  for (const a of accounts) {
+    running += a.holders.length;
+    queued += a.waiters.length;
     a.holders.forEach((h, j) => {
       if (h.pasar_job_id !== undefined && live.has(jobKey({ id: h.pasar_job_id, machine: h.machine }))) return;
       const start = h.since ?? now;
       if (now <= t0 || start >= t1) return;
-      bars.push({ id: j, key: `modal:${a.name}:${h.machine ?? ""}:${j}`, attempt: 1, kind: "run", start, end: Math.max(start, now),
-                  until: null, row: 0, endKind: null, modal: h });
+      modal.push({ id: j, key: `modal:run:${a.name}:${h.machine ?? ""}:${j}`, attempt: 1, kind: "run", start,
+                   end: Math.max(start, now), until: null, row: 0, endKind: null, account: a.name, modal: h });
     });
-    if (!bars.length) return;
-    const { placed, rows } = pack(bars);
-    lanes.push({ kind: "modal", target: `Modal · ${a.name}`, rows, bars: placed, color: JOB_COLORS[i % JOB_COLORS.length],
-                 summary: `${a.holders.length}/${a.limit} running${a.waiters.length ? ` · ${a.waiters.length} queued` : ""}` });
+  }
+  snap?.history?.forEach((h, i) => {
+    if (h.ended_at <= t0 || h.since >= t1) return;
+    modal.push({ id: i, key: `modal:past:${i}`, attempt: 1, kind: "past", start: h.since, end: h.ended_at,
+                 until: null, row: 0, endKind: null, account: h.account, modal: h });
   });
+  if (modal.length) {
+    const { placed, rows } = pack(modal);
+    lanes.push({ kind: "modal", target: "Modal", rows, bars: placed, summary: `${running} running · ${queued} queued` });
+  }
   return lanes;
 }
 
@@ -134,24 +139,23 @@ export function cpuLane(jobs: JobView[], slots: number, now: number, t0: number,
   return bars.length ? { kind: "cpu", target, rows, bars } : null;
 }
 
-/** Puts each bar on the lowest row where it overlaps nothing already there (a running attempt
- * reaches to the end of its dashed window), earliest start first, so the layout does not depend
- * on the order jobs arrive in. A job's later attempt keeps its earlier one's row when that is
- * free, so a pause reads as a gap in one line. */
+/** Place the freshly built bars in start order, reusing the lowest row available.
+ * A resumed Pasar job keeps its earlier row when free, so a pause reads as a gap.
+ * External leases are standalone bars and need no row history. */
 function pack(bars: LaneBar[]): { placed: LaneBar[]; rows: number } {
-  const ordered = [...bars].sort((a, b) => a.start - b.start || a.id - b.id || a.attempt - b.attempt);
+  bars.sort((a, b) => a.start - b.start || a.id - b.id || a.attempt - b.attempt);
   const rowEnds: number[] = [];
   const lastRow = new Map<number | string, number>();
-  const placed = ordered.map((b) => {
-    const prev = lastRow.get(b.key ?? b.id);
+  for (const b of bars) {
+    const prev = b.modal ? undefined : lastRow.get(b.key ?? b.id);
     let row = prev !== undefined && rowEnds[prev] <= b.start
       ? prev
       : rowEnds.findIndex((e) => e <= b.start);
     if (row === -1) row = rowEnds.push(0) - 1;
-    lastRow.set(b.key ?? b.id, row);
+    if (!b.modal) lastRow.set(b.key ?? b.id, row);
     // Live attempts overlap even when a lease has no start time and draws as a tick at now.
     rowEnds[row] = b.kind === "run" ? Infinity : b.end;
-    return { ...b, row };
-  });
-  return { placed, rows: rowEnds.length };
+    b.row = row;
+  }
+  return { placed: bars, rows: rowEnds.length };
 }

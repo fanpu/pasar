@@ -1,5 +1,5 @@
 import type {
-  ClusterSnapshot, CpuSnapshot, ModalQueueSnapshot, SpendSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
+  ClusterSnapshot, CpuSnapshot, ModalQueueJob, QueueJobDetail, ModalQueueSnapshot, SpendSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
   SparkMap, SubmitBody,
 } from "./types";
 
@@ -84,8 +84,27 @@ export function getMetrics(id: number, machine: string | null = null): Promise<M
 export function getSparks(ids: number[], machine: string | null = null): Promise<SparkMap> {
   return request("GET", at(machine, `sparks?ids=${ids.join(",")}`));
 }
-export function getModalQueue(signal: AbortSignal): Promise<ModalQueueSnapshot> {
-  return request("GET", "/api/modal-queue", undefined, signal);
+// The queue refreshes more often than its 30-day history. Send a version only
+// when the corresponding rows are still in this tab's memory.
+let previousModal: ModalQueueSnapshot | undefined;
+export async function getModalQueue(signal: AbortSignal): Promise<ModalQueueSnapshot> {
+  const previous = previousModal;
+  const version = previous?.history && previous.history_version;
+  const query = version ? `?history_version=${encodeURIComponent(version)}` : "";
+  const next = await request<ModalQueueSnapshot>("GET", "/api/modal-queue" + query, undefined, signal);
+  if (version && next.history_version === version && !next.history) next.history = previous?.history;
+  previousModal = next;
+  return next;
+}
+export async function getQueueJobDetail(
+  job: number | ModalQueueJob, machine: string | null = null, signal?: AbortSignal,
+): Promise<QueueJobDetail> {
+  if (typeof job === "number") return request("GET", at(machine, `cpu/jobs/${-job}/detail`), undefined, signal);
+  if (!job.project || !job.run) {
+    return { metrics: {}, logs: "", truncated: false, started_at: null, ended_at: null, exit_code: null };
+  }
+  const query = new URLSearchParams({ project: job.project, run: job.run });
+  return request("GET", at(machine, "modal-queue/detail?" + query), undefined, signal);
 }
 export function getSpend(signal: AbortSignal): Promise<SpendSnapshot | null> {
   return request("GET", "/api/spend", undefined, signal);

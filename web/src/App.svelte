@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { Live } from "./lib/live.svelte";
   import { jobPath, router } from "./lib/router.svelte";
   import { mood, latestTemp, type MascotState } from "./lib/mood";
@@ -8,7 +8,7 @@
   import { AllJobs } from "./lib/alljobs.svelte";
   import { Sparks } from "./lib/sparks.svelte";
   import {
-    effectiveSort, filterToSearch, isActive, knownValues, matches, parseFilter, sortJobs, stateCounts,
+    effectiveSort, filterToSearch, isActive, knownValues, matches, matchesModal, parseFilter, sortJobs, stateCounts,
     type Filter,
   } from "./lib/jobfilter";
   import Header from "./components/Header.svelte";
@@ -19,6 +19,8 @@
   import JobTable from "./components/JobTable.svelte";
   import Toast from "./components/Toast.svelte";
   import JobPanel from "./components/JobPanel.svelte";
+  import QueueJobPanel from "./components/QueueJobPanel.svelte";
+  import { currentCpu, currentModal, type ModalRow, type QueueRow } from "./lib/queuejobs";
   import JobForm from "./components/JobForm.svelte";
   import Peek from "./components/Peek.svelte";
   import ModalQueue from "./components/ModalQueue.svelte";
@@ -87,7 +89,7 @@
   // table. Pasar learns of them from the CPU pool, so they're polled rather than streamed.
   const now = $derived(live.snapshot?.status.now ?? (cpu.snapshot, clusterPoll.snapshot, Date.now() / 1000));
   const cpuList = $derived(cpuJobs(cpu.snapshot, now));
-  // Released leases have no exit status, so they show on the schedule but not in the table.
+  // Released leases have no exit status. List them separately from confirmed successes.
   const cpuActive = $derived(cpuList.filter((j) => j.state !== "completed"));
   let cpuHistory = $state.raw<[number, number][]>([]);
   $effect(() => {
@@ -158,7 +160,7 @@
   // it should only re-run when the filter's active-ness or the live snapshot itself changes.
   $effect(() => {
     const liveJobs = live.snapshot?.jobs ?? [];
-    const active = filterActive;
+    const active = filterActive && gpuHost;
     untrack(() => allJobs.update(active, liveJobs));
   });
   // While a filter is active, `source` is the (kept-fresh) all-jobs cache: the table, counts and
@@ -171,6 +173,9 @@
     ...own(cpuActive),
     ...peerActive,
   ]);
+  const finishedCpu = $derived([...own(cpuList), ...peerJobs].filter((j) =>
+    j.cpu && j.end_time !== null && j.start_time !== null && (!filterActive || matches(j, filter)),
+  ).sort((a, b) => b.end_time! - a.end_time!));
   const filterCounts = $derived(stateCounts(source, filter));
   // The "+ tag"/"+ submitter" dropdowns list every value ever seen, so they read from the live
   // snapshot *and* the cache (when it's been loaded) regardless of whether the filter is active
@@ -317,14 +322,47 @@
     document.title = `pasar · ${r} running, ${q} queued`;
   });
 
-  // CPU jobs have no detail page: pasard holds only their lease, not their logs or history.
+  // Queue jobs use the host's lease or ticket identity. Only native Pasar jobs have a GPU route.
+  let selection = $state.raw<QueueRow | null>(null);
+  let trigger: HTMLElement | SVGElement | null;
+  function openQueue(row: QueueRow) {
+    const target = document.activeElement;
+    trigger = target instanceof HTMLElement || target instanceof SVGElement ? target : null;
+    selection = row;
+  }
+  async function closeQueue() {
+    selection = null;
+    await tick();
+    trigger?.focus({ preventScroll: true });
+  }
+  function cpuRows(machine?: string) {
+    return (machine ? machines.find((m) => m.name === machine)?.cpu : cpu.snapshot)?.jobs ?? [];
+  }
+  const current = $derived.by(() => {
+    if (!selection) return null;
+    if (!("id" in selection)) return currentModal(selection, modalMerged ?? modal.snapshot);
+    const row = currentCpu(selection, cpuRows(selection.machine));
+    return row && { ...row, machine: selection.machine };
+  });
+  function openModal(row: ModalRow): void {
+    if (row.pasar_job_id !== undefined) openJob(row.pasar_job_id, row.machine);
+    else openQueue(row);
+  }
+
   // `machine` comes only in a cluster; this machine's jobs keep `/jobs/<id>`.
   function openJob(id: number, machine?: string): void {
-    if (id > 0) router.go(jobPath(id, machine && machine !== selfName ? machine : null));
+    if (id < 0) {
+      const row = cpuRows(machine).find((j) => j.id === -id);
+      if (row) openQueue({ ...row, machine });
+    } else if (id > 0) router.go(jobPath(id, machine && machine !== selfName ? machine : null));
   }
-  const selectedKey = $derived(router.route.name === "job"
-    ? jobKey({ id: router.route.id, machine: router.route.machine ?? selfName ?? undefined })
-    : null);
+  const selectedKey = $derived.by(() => {
+    if (router.route.name === "job") {
+      return jobKey({ id: router.route.id, machine: router.route.machine ?? selfName ?? undefined });
+    }
+    const row = current ?? selection;
+    return row && "id" in row ? jobKey({ id: -row.id, machine: row.machine }) : null;
+  });
 
   function openSubmit(): void {
     showSubmit = true;
@@ -349,7 +387,7 @@
   });
 </script>
 
-<div class="wrap">
+<div class="wrap" inert={selection !== null}>
   <Header mood={currentMood} image={headerImage} {bounceKey} onsubmit={gpuHost ? openSubmit : undefined} />
   <Banner banner={currentMood.banner} connected={live.connected || !gpuHost} hasConnectedOnce={live.snapshot !== null} />
 
@@ -380,7 +418,7 @@
         />
       {/if}
     {/each}
-    <ModalQueue poll={modal} snapshot={modalMerged} />
+    <ModalQueue onopen={openModal} poll={modal} snapshot={modalMerged} />
   {:else}
   {#if live.snapshot || !gpuHost}
     <Tiles status={live.snapshot?.status ?? null} jobs={[...(live.snapshot?.jobs ?? []), ...cpuList]} gpu={live.gpu}
@@ -395,7 +433,7 @@
       onnotice={(message) => enqueueToast(message, "happy")}
     />
   {/if}
-  <ModalQueue poll={modal} />
+  <ModalQueue onopen={openModal} poll={modal} />
   {/if}
   {#if live.snapshot || !gpuHost}
     <Timeline
@@ -409,6 +447,9 @@
       modal={cluster ? modalMerged : modal.snapshot}
       gpuChart={live.snapshot !== null}
       onopen={openJob}
+      onmodal={openModal}
+      dimModal={filterActive || cluster ? (j) => machines.some((m) => m.name === j.machine && !m.reachable)
+        || (filterActive && !matchesModal(j, filter)) : undefined}
       dim={filterActive || cluster ? (j) => !!j.stale || (filterActive && !matches(j, filter)) : undefined}
     />
     <JobTable
@@ -416,6 +457,7 @@
       pool={live.snapshot?.status.pool ?? 0}
       {now}
       selected={selectedKey}
+      {finishedCpu}
       onopen={openJob}
       {filter}
       total={source.length}
@@ -458,6 +500,14 @@
       ondone={(j) => router.go(jobPath(j.id, restartPeer))} />
   {/if}
 </div>
+{#if selection}
+  {#key selection}
+    <QueueJobPanel job={current ?? selection} {now}
+      stale={!current || machines.some((m) => m.name === selection?.machine && !m.reachable)}
+      peer={selection.machine && selection.machine !== selfName ? selection.machine : null}
+      onclose={closeQueue} />
+  {/key}
+{/if}
 <Toast message={toast?.message ?? null} image={toast?.image ?? ""} />
 <Peek src={peekImage} />
 

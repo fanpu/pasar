@@ -57,9 +57,12 @@ describe("Timeline", () => {
   it("fades blocks the given dim predicate matches, and leaves the rest alone", () => {
     const kept = job({ id: 42, name: "keep", state: "running", spans: [[NOW - 600, null, null]], projected: [[NOW - 600, NOW + 600]] });
     const faded = job({ id: 43, name: "fade", state: "running", spans: [[NOW - 600, null, null]], projected: [[NOW - 600, NOW + 600]] });
-    render(Timeline, { jobs: [kept, faded], pool: 105 * GIB, now: NOW, onopen: () => {}, dim: (j) => j.id === 43 });
-    expect(screen.getByRole("button", { name: /#42 keep/ })).not.toHaveAttribute("style");
-    expect(screen.getByRole("button", { name: /#43 fade/ }).getAttribute("style")).toContain("opacity: 0.25");
+    const cpu = job({ ...faded, id: -1, name: "build",
+      cpu: { slot: 0, position: null, threads: 1, cpu_pct: null, est_kind: null, starts: null, blocked: null } });
+    render(Timeline, { jobs: [kept, faded, cpu], pool: 105 * GIB, now: NOW, onopen: () => {}, dim: (j) => j.id !== 42 });
+    expect(screen.getByRole("button", { name: /#42 keep/ })).not.toHaveClass("dimmed");
+    expect(screen.getByRole("button", { name: /#43 fade/ })).toHaveClass("dimmed");
+    expect(screen.getByRole("button", { name: /#c1 build/ })).toHaveClass("dimmed");
   });
 
   it("clips a block's label so long names can't spill into neighbouring blocks", () => {
@@ -190,7 +193,7 @@ describe("Timeline cloud lanes", () => {
   const paused = job({ id: 44, name: "resumed", state: "running", spans: [[NOW - 5000, NOW - 4000, "preempted"], [NOW - 1200, null, null]], cloud: cloudJob({ approved_seconds: 3600 }) });
   const waiting = job({ id: 45, name: "not-yet", state: "awaiting", cloud: cloudJob() });
 
-  it("draws a lane per account under the chart, one bar per attempt, and opens the job on click", async () => {
+  it("draws a lane per unmapped target under the chart, one bar per attempt, and opens the job on click", async () => {
     const onopen = vi.fn();
     const { container } = render(Timeline, { jobs: [running, paused, waiting], pool: 105 * GIB, now: NOW, onopen });
     const lanes = [...container.querySelectorAll("svg.tl g.lane")];
@@ -217,18 +220,29 @@ describe("Timeline cloud lanes", () => {
     expect(onopen).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps one clickable Pasar attempt alongside an external run on the same Modal account", async () => {
+  it("combines clickable Pasar attempts and external Modal jobs with their accounts and times", async () => {
     const onopen = vi.fn();
     const holder = { name: "far-away", project: "demo", since: NOW - 1800 };
-    const modal = { accounts: [{ name: "shared", aliases: [], targets: ["modal-b"], limit: 10, waiters: [],
-      holders: [{ ...holder, source: "pasar:modal-b", pasar_job_id: 43 }, { ...holder, source: "external" }] }] };
-    const { container } = render(Timeline, { jobs: [running], modal, pool: 105 * GIB, now: NOW, onopen });
+    const modal = {
+      accounts: [{ name: "shared", aliases: [], targets: ["modal-b"], limit: 10, waiters: [],
+        holders: [{ ...holder, source: "pasar:modal-b", pasar_job_id: 43 }, { ...holder, source: "external" }] }],
+      history: [{ ...holder, source: "demo", account: "old", run: "R-1", since: NOW - 3600, ended_at: NOW - 1800 }],
+    };
+    const { container } = render(Timeline, { jobs: [running], modal, pool: 105 * GIB, now: NOW, onopen,
+      dimModal: (m) => !m.run });
     expect(screen.queryByText("Nothing scheduled.")).toBeNull();
     expect(container.querySelectorAll("g.lane")).toHaveLength(1);
-    const lane = container.querySelector('g[data-lane="Modal · shared"]')!;
-    expect(lane.querySelector(".lanename")).toHaveTextContent("2/10 running");
-    expect(lane.querySelectorAll("g.mblk")).toHaveLength(1);
-    expect(lane.querySelector("g.mblk title")).toHaveTextContent("external");
+    const lane = container.querySelector('g[data-lane="Modal"]')!;
+    expect(lane.querySelector(".lanename")).toHaveTextContent("Modal · 2 running · 0 queued");
+    const leases = lane.querySelectorAll("g.mblk");
+    expect(leases).toHaveLength(2);
+    const [past, live] = leases;
+    expect(past.querySelector("title")).toHaveTextContent("far-away · R-1 · demo Modal · old · ended · 13:26–13:56");
+    expect(past.querySelector(".lanelabel.past")).toHaveTextContent("far-away · R-1");
+    expect(live.querySelector("title")).toHaveTextContent(/external.*Modal · shared · running since 13:56/);
+    expect(past).not.toHaveClass("dimmed");
+    expect(live).toHaveClass("dimmed");
+    expect(past.querySelector("rect")!.getAttribute("stroke")).toBe(`${live.querySelector("rect")!.getAttribute("stroke")}66`);
     const bar = screen.getByRole("button", { name: /#43 far-away on Modal · shared/ });
     expect(bar.querySelector('[stroke-dasharray="5 3"]')).toBeInTheDocument();
     await fireEvent.click(bar);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, approve, cancelJob, followLog, reject, setBid, submitJob } from "../lib/api";
+import { ApiError, approve, cancelJob, followLog, getModalQueue, reject, setBid, submitJob } from "../lib/api";
 
 function mockFetch(status: number, body: unknown) {
   const f = vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
@@ -34,6 +34,18 @@ class FakeEventSource {
 }
 
 describe("api", () => {
+  it("keeps Modal history only when the server confirms its version", async () => {
+    const signal = new AbortController().signal;
+    const history = [{ name: "past" }];
+    mockFetch(200, { accounts: [], history, history_version: "first" });
+    await getModalQueue(signal);
+    const f = mockFetch(200, { accounts: [{ name: "new" }], history_version: "first" });
+    expect(await getModalQueue(signal)).toMatchObject({ accounts: [{ name: "new" }], history });
+    expect(f.mock.calls[0][0]).toBe("/api/modal-queue?history_version=first");
+    mockFetch(200, { accounts: [] });
+    expect((await getModalQueue(signal)).history).toBeUndefined();
+  });
+
   it("sends JSON and returns the job", async () => {
     const f = mockFetch(200, { id: 3, bid: 1500 });
     expect((await setBid(3, 1500, true)).bid).toBe(1500);

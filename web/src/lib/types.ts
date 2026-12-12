@@ -214,6 +214,16 @@ export interface CpuSnapshot {
   jobs: CpuJobRow[];
 }
 
+export interface QueueJobDetail {
+  metrics: Record<string, [number, number][]>;
+  logs: string;
+  truncated: boolean;
+  metrics_truncated?: boolean;
+  started_at: number | null;
+  ended_at: number | null;
+  exit_code: number | null;
+}
+
 export interface ModalQueueJob {
   name: string;
   /** Present in a cluster, even if only one machine reports Modal accounts. */
@@ -230,6 +240,13 @@ export interface ModalQueueJob {
   /** The run id, kept as secondary text when `name` is a display label. */
   run?: string | null;
   note?: string | null;
+}
+/** A released external lease. Older snapshots only report holders and waiters. */
+export interface ModalHistoryJob extends ModalQueueJob {
+  account: string;
+  since: number;
+  ended_at: number;
+  state?: string;
 }
 export interface ModalAccount {
   name: string;
@@ -269,6 +286,9 @@ export interface SpendSnapshot {
 }
 export interface ModalQueueSnapshot {
   accounts: ModalAccount[];
+  history?: ModalHistoryJob[];
+  /** The server can omit unchanged history when a poll supplies this version. */
+  history_version?: string;
 }
 
 /** One machine in `GET /api/cluster`. `snapshot` is what that machine's `/api/stream` carries,

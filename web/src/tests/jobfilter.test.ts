@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY_FILTER, effectiveSort, filterToSearch, isActive, knownValues, matches, parseFilter, sortJobs,
+  EMPTY_FILTER, effectiveSort, filterToSearch, isActive, knownValues, matches, matchesModal, parseFilter, sortJobs,
   stateCounts, tagSummary, type Filter,
 } from "../lib/jobfilter";
 import { job } from "./fixtures";
@@ -224,4 +224,13 @@ describe("tagSummary", () => {
     expect(empty.medianEstimate).toBeNull();
     expect(empty.estimateOk).toBeNull();
   });
+});
+
+it("filters Modal leases by run, project, machine and state just like the rest of the schedule", () => {
+  const live = { name: "Train", project: "demo", run: "R-7", machine: "west", since: 100, source: "external" };
+  const past = { ...live, ended_at: 200, account: "shared", state: "timeout" };
+  expect(matchesModal(live, parseFilter("?q=r-7&by=demo&state=running&machine=west"))).toBe(true);
+  expect(matchesModal(live, parseFilter("?q=absent"))).toBe(false);
+  expect(matchesModal(past, parseFilter("?state=running"))).toBe(false);
+  expect(matchesModal(past, parseFilter("?state=failed"))).toBe(true);
 });

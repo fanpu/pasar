@@ -1,7 +1,7 @@
 // A cluster of Pasar machines (docs/cluster.md). Job ids are per machine, so in a cluster each
 // job carries its machine's name and is keyed by both. With one machine none of this applies and
 // jobs keep their bare ids.
-import type { JobView, ModalAccount, ModalQueueSnapshot } from "./types";
+import type { JobView, ModalAccount, ModalHistoryJob, ModalQueueSnapshot } from "./types";
 
 type Owned = Pick<JobView, "id" | "machine" | "peer">;
 
@@ -38,12 +38,15 @@ export function modalTargets(account: ModalAccount): string[] {
  * one cap, so their holders and waiters are combined. Keep job ids and targets scoped to the reporting
  * machine even when only one of the machines has a Modal queue. */
 export function mergeModal(reports: { machine: string; snapshot: ModalQueueSnapshot | null }[]): ModalQueueSnapshot | null {
-  const withAccounts = reports.filter((r) => r.snapshot && r.snapshot.accounts.length > 0);
-  if (withAccounts.length === 0) return reports.some((r) => r.snapshot) ? { accounts: [] } : null;
+  if (!reports.some((r) => r.snapshot)) return null;
   const byName = new Map<string, ModalAccount>();
-  for (const { machine, snapshot } of withAccounts) {
-    for (const a of snapshot!.accounts) {
-      const tag = <T extends object>(rows: T[]) => rows.map((r) => ({ ...r, machine }));
+  const history: ModalHistoryJob[] = [];
+  for (const { machine, snapshot } of reports) {
+    if (!snapshot) continue;
+    // A machine may still have history after its last account has been removed.
+    for (const job of snapshot.history ?? []) history.push({ ...job, machine });
+    const tag = <T extends object>(rows: T[]) => rows.map((r) => ({ ...r, machine }));
+    for (const a of snapshot.accounts) {
       const targets = modalTargets(a).map((t) => targetKey(t, machine));
       const seen = byName.get(a.name);
       if (!seen) {
@@ -56,5 +59,6 @@ export function mergeModal(reports: { machine: string; snapshot: ModalQueueSnaps
       }
     }
   }
-  return { accounts: [...byName.values()] };
+  const accounts = [...byName.values()];
+  return history.length ? { accounts, history } : { accounts };
 }
