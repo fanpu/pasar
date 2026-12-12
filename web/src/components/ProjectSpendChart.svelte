@@ -11,6 +11,7 @@
   let selected = $state("");
   let inspected = $state<number | null>(null);
   let expanded = $state(false);
+  let highlighted = $state("");
   const limit = 7;
   const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
   const usd = (n: number) => n > 0 && n < 0.005 ? "<$0.01" : money(n);
@@ -22,27 +23,29 @@
       total += v;
       return cumulative ? total : v;
     });
-    return { name, values, total, color: JOB_COLORS[i % JOB_COLORS.length] };
+    const color = JOB_COLORS[i % JOB_COLORS.length];
+    const dashed = Math.floor(i / JOB_COLORS.length) % 2 === 1;
+    return { name, values, total, color, dashed };
   }));
   const all = $derived(sum(rows.map(r => r.total)));
   const active = $derived(rows.find(r => r.name === selected));
   const more = $derived(rows.slice(limit));
-  const other = $derived({
-    name: null, color: "#a9b6c9",
-    values: projects[0].daily.map((_, i) => sum(more.map(r => r.values[i]))),
-    total: sum(more.map(r => r.total)),
-  });
-  const visible = $derived(active ? [active] : expanded || !more.length ? rows : [...rows.slice(0, limit), other]);
+  // Collapsing the legend never combines projects on the plot.
+  const visible = $derived(active ? [active] : rows);
+  const focus = $derived(!active && visible.find(r => r.name === highlighted));
   const days = $derived(projects[0].daily.map((_, i) => sum(visible.map(r => r.values[i]))));
   const day = $derived(inspected !== null && inspected < days.length ? inspected : null);
-  const value = (r: typeof rows[number] | typeof other) => day === null ? r.total : r.values[day];
+  const value = (r: typeof rows[number]) => day === null ? r.total : r.values[day];
   const dateLabel = (i: number) => (cumulative ? "Through " : "") + monthName + " " + (i + 1);
   // Include both ends of the month even on small screens.
   const ticks = $derived(Array.from({ length: 7 }, (_, i) => Math.round(i * (days.length - 1) / 6)));
-  const peak = $derived(Math.max(0.01, ...days));
+  const peak = $derived(Math.max(0.01, ...visible.map(r => Math.max(...r.values))));
   // Four equal tick intervals, rounded up to a readable dollar amount.
   const unit = $derived(10 ** Math.floor(Math.log10(peak / 4)));
   const step = $derived(Math.ceil(peak / (4 * unit)) * unit);
+  const x = (i: number) => 100 * (i + 0.5) / days.length;
+  const y = (v: number) => 100 - 100 * v / (step * 4);
+  const marker = $derived(day ?? days.length - 1);
   const axis = (n: number) => "$" + n.toFixed(step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : 3);
 </script>
 
@@ -67,19 +70,28 @@
         {#each [0, 1, 2, 3, 4] as tick}
           <div class="gridline" style:bottom="{tick * 25}%"><span>{axis(step * tick)}</span></div>
         {/each}
+        <svg class="lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          {#each visible as row (row.name)}
+            <polyline points={row.values.map((v, i) => `${x(i)},${y(v)}`).join(" ")}
+              stroke={row.color} stroke-dasharray={row.dashed ? "5 4" : undefined}
+              class:dim={focus && focus !== row} vector-effect="non-scaling-stroke" />
+          {/each}
+        </svg>
+        {#if day !== null}
+          <div class="guide" style:left="{x(day)}%"></div>
+        {/if}
+        {#each visible as row (row.name)}
+          {#if !focus || focus === row}
+            <span class="point" style:left="{x(marker)}%" style:top="{y(row.values[marker])}%"
+              style:background={row.color}></span>
+          {/if}
+        {/each}
         {#each days as cost, i}
-          <button class="column" class:current={i === day}
+          <button class="column"
             aria-label="{dateLabel(i)}, {usd(cost)}"
             onpointerenter={() => inspected = i} onpointerleave={() => inspected = null}
             onfocus={() => inspected = i} onblur={() => inspected = null}
             onclick={() => inspected = i}>
-            <span class="bar" style:height="{100 * cost / (step * 4)}%">
-              {#each visible as row (row.name)}
-                {#if row.values[i] > 0}
-                  <i style:background={row.color} style:height="{100 * row.values[i] / cost}%"></i>
-                {/if}
-              {/each}
-            </span>
             {#if ticks.includes(i)}
               <span class="label">{i + 1}</span>
             {/if}
@@ -91,15 +103,17 @@
     <div class="legend">
       <div class="row sub"><span>Choose a project</span><span>{day === null ? "Month to date" : dateLabel(day)}</span></div>
       {#each expanded ? rows : rows.slice(0, limit) as row (row.name)}
-        <button class="row" aria-pressed={active === row} onclick={() => selected = active === row ? "" : row.name}>
-          <i style:background={row.color}></i><span>{row.name}</span><b>{usd(value(row))}</b>
+        <button class="row" aria-pressed={active === row}
+          onpointerenter={() => highlighted = row.name} onpointerleave={() => highlighted = ""}
+          onfocus={() => highlighted = row.name} onblur={() => highlighted = ""}
+          onclick={() => selected = active === row ? "" : row.name}>
+          <i class:dashed={row.dashed} style:color={row.color}></i><span>{row.name}</span><b>{usd(value(row))}</b>
         </button>
       {/each}
       {#if more.length}
         <button class="row link" aria-expanded={expanded} onclick={() => expanded = !expanded}>
-          {#if !expanded}<i style:background={other.color}></i>{/if}
           <span>{expanded ? "Show fewer" : `+ ${more.length} more project${more.length === 1 ? "" : "s"}`}</span>
-          {#if !expanded}<b>{usd(value(other))}</b>{/if}
+          {#if !expanded}<b>{usd(sum(more.map(value)))}</b>{/if}
         </button>
       {/if}
     </div>
@@ -129,23 +143,27 @@
   strong { font-size: 21px; font-weight: 900; }
   .link { text-decoration: none; color: #386f9e; font-weight: 800; }
   .link:hover { text-decoration: underline; }
-  .graph { height: 150px; display: flex; position: relative; margin: 0 4px 26px 44px; }
+  .graph { height: 174px; display: flex; position: relative; margin: 0 4px 26px 44px; }
   .gridline { position: absolute; width: 100%; border-top: 1px solid #efe8ed; }
   .gridline span { position: absolute; right: calc(100% + 8px); transform: translateY(-50%); }
   .column { flex: 1; display: flex; align-items: end; justify-content: center; position: relative; }
-  .column.current { background: #468ac610; }
-  .bar { width: 70%; max-width: 46px; display: flex; flex-direction: column-reverse; overflow: hidden; border-radius: 5px 5px 0 0; }
+  .lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  polyline { fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .dim { opacity: 0.12; }
+  .guide { position: absolute; top: 0; bottom: 0; border-left: 1px dashed #94899a; }
+  .point { position: absolute; width: 8px; height: 8px; border-radius: 50%; border: 1px solid white; transform: translate(-50%, -50%); }
   .label { position: absolute; top: calc(100% + 4px); }
   .caption { text-align: center; }
   .row { width: 100%; text-align: left; padding: 4px 7px; border-radius: 7px; }
   .row > :last-child { margin-left: auto; flex: none; }
   .row span { overflow-wrap: anywhere; }
-  .row i { flex: none; width: 10px; height: 10px; border-radius: 3px; }
+  .row i { flex: none; width: 17px; border-top: 3px solid; }
+  .row i.dashed { border-top-style: dashed; }
   button.row:hover, .row[aria-pressed="true"] { background: #edf4fc; }
   .note { margin-top: 8px; }
   @media (max-width: 760px) {
     .body { grid-template-columns: minmax(0, 1fr); }
-    .graph { height: 126px; }
+    .graph { height: 146px; }
     .row { padding-block: 6px; }
   }
 </style>

@@ -42,13 +42,16 @@ describe("Spend by project", () => {
 
   it("can isolate a small project below the fold and flags partial reports", async () => {
     const accounts = [...spend.accounts, { ...spend.accounts[0], name: "other", error: true }];
-    const many = Array.from({ length: 8 }, (_, i) => ({ name: `study-${i}`, daily: [0.001] }));
+    const many = Array.from({ length: 9 }, (_, i) => ({ name: `study-${i}`, daily: [0.001] }));
     render(SpendPanel, { spend: { ...spend, projects: many, accounts }, now: 2 });
     expect(screen.getByText("Some accounts could not be read.")).toBeInTheDocument();
-    const day = button("Jan 1, $0.01");
-    expect(day.querySelectorAll("i")).toHaveLength(8);
-    await fireEvent.click(button("+ 1 more project <$0.01"));
+    expect(button("Jan 1, $0.01")).toBeInTheDocument();
+    const chart = screen.getByRole("region", { name: "Spend by project" });
+    expect(chart.querySelectorAll("polyline")).toHaveLength(9);
+    expect(chart.querySelectorAll(".point")).toHaveLength(9);
+    await fireEvent.click(button("+ 2 more projects <$0.01"));
     await fireEvent.click(button("study-7 <$0.01"));
+    expect(chart.querySelectorAll("polyline")).toHaveLength(1);
     expect(button("Jan 1, <$0.01")).toBeInTheDocument();
   });
 });
