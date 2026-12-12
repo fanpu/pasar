@@ -3000,13 +3000,16 @@ def make_group(tmp_path, clock, executor, probe, platform_check):
     data = tmp_path / "group-data"
     data.mkdir()
 
-    def make(reachable=("modal-a", "modal-b"), a=None, b=None):
+    def make(reachable=("modal-a", "modal-b"), a=None, b=None, c=None):
         base = {"provider": "modal", "group": "modal", "daily_budget": 30.0,
                 "monthly_budget": 30.0, "max_running": 2}
         cfg = Config(clouds={
             "modal-a": CloudTarget(**{**base, "name": "modal-a", "owner": "alice", **(a or {})}),
             "modal-b": CloudTarget(**{**base, "name": "modal-b", "owner": "bob", **(b or {})}),
         })
+        if c is not None:
+            cfg.clouds["modal-c"] = CloudTarget(**base, name="modal-c", **c)
+            reachable = (*reachable, "modal-c")
         daemon = Daemon(cfg, Store(data / "pasar.db"), executor, probe, data, clock=clock,
                         providers={name: FakeProvider() for name in reachable},
                         platform_check=platform_check, background=run_now)
@@ -3044,6 +3047,63 @@ def test_credits_only_rotates_and_reserves_waiting_jobs_on_each_account(make_gro
     with pytest.raises(Conflict, match="after other reservations"):
         daemon.submit(replace(spec, target="modal-b"))
     assert not a.boxes and not b.boxes
+
+
+def test_credits_only_checks_each_accounts_price_at_submit_and_while_waiting(make_group, repo):
+    d = make_group(a={"credits_only": True, "rates": {"gpu_hour_cost_h100": 6.0}},
+                   b={"credits_only": True})
+    provider_of(d, "modal-a").with_credit()
+    provider_of(d, "modal-b").with_credit(used=22)  # $8 left, enough at B's own rate
+    spec = cloud_spec(repo, target="modal")
+    # A has plenty of credit, but only B can meet this attempt cap.
+    capped = d.submit(replace(spec, max_cost=6))
+    assert capped.spec.target == "modal-b"
+    d.cancel(capped.id)
+
+    job = d.submit(spec)
+    assert job.spec.target == "modal-a"
+    d.approve(job.id)
+    spent(d, "modal-a", 25)  # A now has $5 left. B needs $7.92, less than A's $10 ceiling.
+    d.tick()
+    moved = d.job(job.id)
+    assert moved.spec.target == "modal-b" and moved.state is State.AWAITING
+    assert not d.store.approvals(job.id) and not d.store.attempts(job.id)
+
+
+def test_credits_only_can_move_again_after_a_refusal(make_group, repo):
+    strict = {"credits_only": True}
+    d = make_group(a=strict, b=strict, c=strict)
+    for name in d.cfg.clouds:
+        provider_of(d, name).with_credit()
+    job = approved_group_job(d, repo)
+    provider_of(d, "modal-a").fail_launch = AccountUnusable(SPEND_LIMIT)
+    d.tick()
+    assert d.job(job.id).spec.target == "modal-b"
+    spent(d, "modal-b", 29.9)
+    d.tick()
+    moved = d.job(job.id)
+    assert moved.spec.target == "modal-c" and moved.state == State.AWAITING
+    assert len(d.store.attempts(job.id)) == 1
+
+
+def test_credits_only_waits_for_an_in_flight_balance_after_a_refusal(make_group, repo, clock):
+    strict = {"credits_only": True}
+    d = make_group(a=strict, b=strict)
+    provider_of(d, "modal-a").with_credit()
+    provider_of(d, "modal-b").with_credit()
+    job = approved_group_job(d, repo)
+    refuse_launches_on(d, "modal-a")
+    d.tick()  # The refusal is reported on the next poll.
+    clock.advance(CLOUD_CREDIT_TTL)
+    pending = []
+    d.credit_background = pending.append
+    d.tick()
+    assert d.job(job.id).state == State.AWAITING
+    for read in pending:
+        read()
+    d.tick()
+    assert d.job(job.id).spec.target == "modal-b"
+    assert d.job(job.id).state == State.AWAITING
 
 
 def test_credits_only_skips_unknown_and_exhausted_members(make_group, repo):

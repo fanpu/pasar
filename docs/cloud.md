@@ -681,7 +681,10 @@ interchangeable.
 **For automatic rotation using credits**, set `credits_only = true` on each member of
 the group and set each monthly budget to that workspace's credit allowance or less.
 Submit with `--on modal --gpu L4` to let Pasar pick the next eligible account. It skips
-unavailable providers and balances that are missing, stale or insufficient. Each successful
+unavailable providers and balances that are missing, stale or insufficient. Pasar checks
+each account at its own rate against the job's `--max-cost` and remaining credit. If an
+account refuses a launch before any work runs, Pasar can move the job to another eligible
+account. A move requires fresh approval. Each successful
 submission advances the rotation. A daemon restart resets the starting position.
 
 Pasar reserves the attempt ceiling for pending approvals, queued jobs and running jobs.
@@ -703,7 +706,7 @@ that account from the start, the same as it always has for a single-target confi
 If none of the group's accounts has the monthly headroom for a new job, the submit is refused
 (not queued) naming every member, whose credit it is, and what's left of each one's budget, so a
 person can see at a glance whose account is short before approving anything else onto it;
-`--on <account>` still queues for one by name regardless.
+an explicit `--on <account>` can queue for a budget reset only when `credits_only` is off.
 
 **A job is pinned to whichever account it lands on, for the rest of its life, once it has run.**
 Nothing moves a job that has run (had an attempt its account did not refuse) to a different

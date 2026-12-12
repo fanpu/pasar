@@ -984,6 +984,15 @@ class Daemon:
         self.changed()
         return self.job(job_id)
 
+    @staticmethod
+    def _price_issue(target: CloudTarget, spec: JobSpec, est: float) -> str | None:
+        if est > target.max_job_cost + PRICE_TOLERANCE:
+            return "max_job_cost"
+        if (target.credits_only and spec.max_cost is not None
+                and est > spec.max_cost + PRICE_TOLERANCE):
+            return "--max-cost"
+        return None
+
     def _resolve_group(self, spec: JobSpec, members: list[CloudTarget]) -> JobSpec:
         """Turn `--on <group>` into one concrete account, here at submit where nothing has been
         spent. Everything downstream — the lane, the budget gate, the approval, the ledger — only
@@ -1013,7 +1022,7 @@ class Daemon:
         priced = self._estimates(spec, reachable)
         loading = [t.name for t in reachable if self._rates_loading(t.name)]
         fits = [t for t in reachable
-                if t.name in priced and priced[t.name] <= t.max_job_cost + PRICE_TOLERANCE]
+                if t.name in priced and not self._price_issue(t, spec, priced[t.name])]
         if not fits:
             if loading:
                 raise Conflict(self._still_loading(loading))
@@ -1904,15 +1913,13 @@ class Daemon:
         it, to the one `choose` would pick now. Runs every tick, so it reads records and cached
         rates only.
 
-        Only jobs submitted to a group: naming an account is how somebody says they meant that
-        one. Only jobs that have never run (no attempt, no spend): once one has, it is pinned to
+        Only group jobs that have never run or spent anything can move. A refusal before
+        launch costs nothing and creates no checkpoint. Once a job runs, it is pinned to
         its account, because its checkpoint is on that account's volume, and a job that silently
         restarted somewhere else would pay twice for the same work.
 
-        "Can pay for it" counts the jobs waiting on each account as well as the ledger's settled
-        and running money, which the submit-time choice cannot see: several quick submits to a
-        group all land on the fullest account, and this is what spreads them once that account
-        cannot pay for them all. Waiting jobs claim an account's money approved ones first, then
+        Count waiting jobs as well as settled and running costs. Waiting jobs claim an
+        account's money approved ones first, then
         those still awaiting — a job nobody has approved never pushes out one somebody has, even
         when it is the one that cannot move — and within each, jobs that cannot move before jobs
         that can, each by submit order. So the job that moves is the least committed one that
@@ -1929,8 +1936,8 @@ class Daemon:
         groups = self.cfg.groups()
         waiting = [j for j in self.store.list_jobs([State.QUEUED, State.AWAITING])
                    if self._is_cloud(j)]
-        movable = {j.id: self._may_move(j, groups) for j in waiting}
-        waiting.sort(key=lambda j: (j.state != State.QUEUED, movable[j.id], j.id))
+        movable = {j.id: self._untried_accounts(j, groups) for j in waiting}
+        waiting.sort(key=lambda j: (j.state != State.QUEUED, bool(movable[j.id]), j.id))
         claimed: dict[str, float] = {}
 
         def claim(name: str, dollars: float) -> None:
@@ -1956,21 +1963,19 @@ class Daemon:
                             claimed.get(here.name, 0.0), self._health(here.name)) >= need:
                     claim(here.name, need)
                     return
-            candidates = [t for t in self._movable_to(job, groups[job.spec.group])
+            candidates = [t for t in self._movable_to(job, movable[job.id])
                           if not self._rates_loading(t.name)]
             if not candidates:
                 return  # nothing can price it right now; the lane says so if it matters
-            # The largest ceiling of any candidate, as at submit: a price difference between
-            # accounts can only make the choice more conservative.
-            need = max(self._need(t, job) for t in candidates)
-            # Never onto an account refusing every launch (`health`): it has no usable money.
-            chosen = choose(candidates, self.ledger, need, self._running_on,
+            costs = self._candidate_costs(job, candidates)
+            chosen = choose(candidates, self.ledger, lambda t: costs[t.name], self._running_on,
                             credit=self._credit_named, claimed=claimed, health=self._health)
             if chosen is None or chosen.name == job.spec.target:
-                claim(job.spec.target, need)
+                claim(job.spec.target, costs.get(job.spec.target, 0.0))
                 return
-            self._move(job, chosen, need, here, claimed.get(job.spec.target, 0.0), now)
-            claim(chosen.name, need)
+            self._move(job, chosen, costs.get(job.spec.target, 0.0), here,
+                       claimed.get(job.spec.target, 0.0), now)
+            claim(chosen.name, costs[chosen.name])
 
         # One job at a time, each on its own: this runs before the tick enforces anything, so
         # a job whose records make it raise is logged and skipped, never left to stop the rest.
@@ -1980,18 +1985,33 @@ class Daemon:
             except Exception:
                 log.exception("could not rebalance job %s", job.id)
 
-    def _may_move(self, job: Job, groups: dict[str, list[CloudTarget]]) -> bool:
-        """Whether `_rebalance` may move `job`: from a group, and never run. False, and logged,
-        for a job whose records cannot be read, which then stays where it is."""
+    def _untried_accounts(self, job: Job, groups: dict[str, list[CloudTarget]]) -> list[CloudTarget]:
+        """A job can move again after a zero-cost refusal, but never back to a refused account."""
+        members = groups.get(job.spec.group)
+        if not members:
+            return []
         try:
-            return bool(groups.get(job.spec.group)) and not self._has_run(job)
+            attempts = self.store.attempts(job.id)
+            spend = self.store.cloud_spend_of_job(job.id)
+            if not attempts:
+                return [] if spend else members
+            if (not members[0].credits_only or any(a.reason != ACCOUNT_UNUSABLE for a in attempts)
+                    or any(row["billed"] != 0 for row in spend)):
+                return []
+            tried = {unit[0] for unit in map(parse_unit, (a.unit for a in attempts)) if unit}
+            if job.spec.target in tried:
+                return []  # _reconsider_refused handles the original refusal.
+            return [t for t in members if t.name not in tried]
         except Exception:
             log.exception("could not tell whether job %s may move", job.id)
-            return False
+            return []
 
-    def _has_run(self, job: Job) -> bool:
-        """True if `job` has used its account: an attempt, or spend recorded against it."""
-        return bool(self.store.attempts(job.id) or self.store.cloud_spend_of_job(job.id))
+    def _candidate_costs(self, job: Job, candidates: list[CloudTarget]) -> dict[str, float]:
+        """Use each account's own ceiling for credit rotation, as at submission."""
+        costs = {t.name: self._need(t, job) for t in candidates}
+        if candidates and not candidates[0].credits_only:
+            return dict.fromkeys(costs, max(costs.values()))
+        return costs
 
     def _need(self, target: CloudTarget, job: Job) -> float:
         """`_ceiling`, or nothing for a job that cannot be priced on `target` right now."""
@@ -2003,7 +2023,7 @@ class Daemon:
     def _movable_to(self, job: Job, members: list[CloudTarget]) -> list[CloudTarget]:
         """The members of `job`'s group it could run on, by the rules `_resolve_group` chose by
         at submit: a provider here, a price for its GPU, and an estimate under the account's
-        `max_job_cost`."""
+        `max_job_cost` and, for credit rotation, the attempt cap."""
         out = []
         for t in members:
             if t.name not in self.executors:
@@ -2012,7 +2032,7 @@ class Daemon:
                 est = estimate(self._hourly(t, job.spec.gpu), job.spec.est_runtime)
             except (KeyError, ValueError):
                 continue
-            if est <= t.max_job_cost + PRICE_TOLERANCE:
+            if not self._price_issue(t, job.spec, est):
                 out.append(t)
         return out
 
@@ -2037,10 +2057,16 @@ class Daemon:
         was = job.spec.target
         who = f" ({chosen.owner})" if chosen.owner else ""
         if here is None:
-            why = (self._unreachable(was)[0] if was not in self.executors
-                   else f"{was} can't price {job.spec.gpu} right now{self._no_table(was)}"
-                   if not self._prices(was, job)
-                   else f"this run is over {was}'s max_job_cost")
+            if was not in self.executors:
+                why = self._unreachable(was)[0]
+            elif not self._prices(was, job):
+                why = f"{was} can't price {job.spec.gpu} right now{self._no_table(was)}"
+            else:
+                target = self.cfg.clouds[was]
+                est = self._cost(target, job.spec.gpu, job.spec.est_runtime)
+                issue = self._price_issue(target, job.spec, est)
+                why = (f"the estimate on {was} is over --max-cost" if issue == "--max-cost"
+                       else f"this run is over {was}'s max_job_cost")
         elif (bad := self._health(was)) is not None:
             why = f"{was} is refusing to launch anything: {bad}"
         elif (credit := self._credit_named(was)) is not None and credit.exhausted:
@@ -2604,10 +2630,11 @@ class Daemon:
         if chosen is None and loading:
             which = " or ".join(loading)
             their = "its" if len(loading) == 1 else "their"
+            pending = "prices and balances" if left[0].credits_only else "prices"
             failed = "; ".join(f"{n}: {err}" for n in loading if (err := self._rates_failure(n)))
             return State.AWAITING, (
                 f"{summary}; approve it to retry on {job.spec.target}, or wait for it to move to "
-                f"{which} once {their} prices have loaded"
+                f"{which} once {their} {pending} have loaded"
                 + (f" (they have failed to load so far: {failed})" if failed else "")), None
         if chosen is None:
             everywhere = "; ".join(a.summary for a in attempts)
@@ -2647,7 +2674,7 @@ class Daemon:
         """The account `_resolve_group` would pick for `job` among `members`, why each of the
         others could not take it (`"name: why"`), which is what a job that ends up with none
         tells whoever reads its summary, and the names of those skipped only for now, because
-        their prices have not loaded yet (`_rates_loading`). Held to the same rules as a submit,
+        their prices or required balances are still loading. Held to the same rules as a submit,
         except that the job exists by now, so each account is asked for its real ceiling for it
         (`_ceiling`), and the money jobs already waiting on each account will need is counted,
         as `_rebalance` counts it (`_waiting_claims`)."""
@@ -2667,17 +2694,22 @@ class Daemon:
                 loading.append(t.name)
             elif t.name not in priced:
                 skipped[t.name] = f"has no price for {job.spec.gpu}{self._no_table(t.name)}"
-            elif priced[t.name] > t.max_job_cost + PRICE_TOLERANCE:
-                skipped[t.name] = "the run is over its max_job_cost"
+            elif issue := self._price_issue(t, job.spec, priced[t.name]):
+                skipped[t.name] = f"the run is over its {issue}"
+            elif t.credits_only and self._credit_named(t.name) is None:
+                # A refresh may finish between reading the cache and taking the lock.
+                # In either case the next tick can retry without spending anything.
+                with self._credit_lock:
+                    reading = t.name in self._credit_reading
+                if reading or self.cached_credit(t) is not None:
+                    loading.append(t.name)
+                skipped[t.name] = "no current credit balance"
             else:
                 fits.append(t)
         chosen = None
-        try:
-            need = max((self._ceiling(t, job) for t in fits), default=0.0)
-        except (KeyError, ValueError):
-            fits = []
         if fits:
-            chosen = choose(fits, self.ledger, need, self._running_on,
+            costs = self._candidate_costs(job, fits)
+            chosen = choose(fits, self.ledger, lambda t: costs[t.name], self._running_on,
                             credit=self._credit_named, claimed=claimed, health=self._health)
         if chosen is None:
             for t in fits:
