@@ -185,6 +185,7 @@ class CpuRecorder:
                 self._update(record, row)
                 record["slot"] = row["slot"]
                 seen.add(key)
+            occupied = cpu.project_occupancy(snapshot["holders"])
             for position, row in enumerate(snapshot["waiters"], 1):
                 key = f"ticket:{row['ticket']}"
                 record = active.get(key)
@@ -193,6 +194,7 @@ class CpuRecorder:
                     record["queued_at"] = _number(row.get("queued_at")) or now
                 self._update(record, row)
                 record["position"], record["bid"] = position, row.get("bid")
+                record["blocked"] = cpu.project_blocker(row, occupied)
                 seen.add(key)
             for record in active.values():
                 if record["key"] not in seen:
@@ -239,6 +241,7 @@ class CpuRecorder:
                 "project": r.get("project"), "question": r.get("question"), "state": r["state"],
                 "slot": r["slot"] if r["state"] != "queued" else None,
                 "position": r["position"] if r["state"] == "queued" else None,
+                "blocked": r.get("blocked") if r["state"] == "queued" else None,
                 "limit": r.get("limit"), "threads": r.get("threads"),
                 "queued_at": r["queued_at"], "started_at": r["started_at"],
                 "ended_at": r["ended_at"], "est_runtime": r.get("est_runtime"),

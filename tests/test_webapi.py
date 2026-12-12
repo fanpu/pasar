@@ -215,6 +215,32 @@ def test_cpu_api_projects_live_locks_and_ticket_order(daemon, tmp_path, monkeypa
     assert response.status_code == 503 and str(directory) not in response.text
 
 
+def test_cpu_wait_reasons_skip_project_at_cap_and_keep_roots_private(daemon):
+    client = client_for(daemon)
+    directory = cpu.default_directory()
+    label = {"project": "shared", "root": "/work/alpha"}
+    with ExitStack() as stack:
+        holders = [cpu.try_acquire(directory, 4, label, waiter_path=None) for _ in range(2)]
+        for holder in holders:
+            stack.callback(holder.release)
+        for root in ("/work/alpha", "/other/alpha", "/work/beta"):
+            ticket = cpu._Ticket(directory, 4, {**label, "root": root,
+                                                "max_project_local_parallel": 2})
+            stack.callback(ticket.release)
+
+        def reasons():
+            response = client.get("/api/cpu")
+            assert "/work/" not in response.text and "/other/" not in response.text
+            return [j["blocked"] for j in response.json()["jobs"] if j["state"] == "queued"]
+
+        assert reasons() == ["project limit, 2/2 running", None, None]
+        (directory / "capacity.json").write_text('{"max_jobs": 4, "threads_per_job": 1}')
+        assert reasons() == ["project limit, 2/2 running",
+                             "next · 2 free, its launcher has not taken one", "behind #2"]
+        holders[0].release()
+        assert reasons() == ["next · 3 free, its launcher has not taken one", "behind #1", "behind #1"]
+
+
 def test_cpu_only_dashboard_and_host_restrictions(daemon, tmp_path):
     daemon.cfg.allowed_hosts = ["pasar.example.test"]
     client = TestClient(create_cpu_app(daemon.cfg, webui_dir=make_webui(tmp_path)),

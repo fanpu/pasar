@@ -17,7 +17,7 @@ from pasar.cli import main
 def _try(directory, limit=1, **kwargs):
     return cpu.try_acquire(
         directory, limit, {"name": "test"},
-        **{"waiter_path": None, "first_eligible": lambda _: None, **kwargs},
+        **{"waiter_path": None, **kwargs},
     )
 
 
@@ -157,6 +157,45 @@ def test_cli_admits_in_fifo_order_among_eligible_tickets(tmp_path):
     assert cpu.status(tmp_path)["holders"] == cpu.status(tmp_path)["waiters"] == []
 
 
+def test_cli_skips_project_at_cap_until_its_lease_ends(tmp_path):
+    root = "/projects/alpha"
+    with ExitStack() as stack:
+        holder = cpu.try_acquire(tmp_path, 3, {"root": root}, waiter_path=None)
+        stack.callback(holder.release)
+        ticket = cpu._Ticket(tmp_path, 3, {"root": root, "max_project_local_parallel": 1})
+        stack.callback(ticket.release)
+        cpu.set_bids(tmp_path, {cpu.ticket_token(ticket.path.name): 5000})
+        assert cpu.try_acquire(tmp_path, 3, {"root": root}, waiter_path=ticket.path) is None
+        job = _start(stack, tmp_path, "independent", 3,
+                     lambda s: any(h.get("name") == "independent" for h in s["holders"]))
+        job.communicate(timeout=5)
+        assert job.returncode == 7
+
+        holder.release()
+        # The free slot still contains the old root. The high bidder is now eligible again.
+        assert json.loads(holder.path.read_text())["root"] == root
+        later = cpu._Ticket(tmp_path, 3, {"name": "later"})
+        stack.callback(later.release)
+        assert cpu.try_acquire(tmp_path, 3, {}, waiter_path=later.path) is None
+        admitted = cpu.try_acquire(tmp_path, 3, {"root": root}, waiter_path=ticket.path)
+        assert admitted is not None
+        stack.callback(admitted.release)
+
+
+@pytest.mark.parametrize("cap", [None, 0, -1, True, "1", 1.0, 2])
+def test_project_ticket_needs_a_positive_integer_cap_reached_by_its_holders(tmp_path, cap):
+    with ExitStack() as stack:
+        label = {"root": "/projects/alpha", "project": "shared"}
+        for root in (label["root"], "/archive/alpha"):
+            stack.callback(cpu.try_acquire(tmp_path, 3, {**label, "root": root},
+                                           waiter_path=None).release)
+        ticket = cpu._Ticket(tmp_path, 3, {**label, "max_project_local_parallel": cap})
+        stack.callback(ticket.release)
+        lease = cpu.try_acquire(tmp_path, 3, label, waiter_path=ticket.path)
+        assert lease is not None
+        stack.callback(lease.release)
+
+
 @pytest.mark.parametrize("signum", [signal.SIGKILL, signal.SIGTERM])
 def test_dead_ticket_is_ignored_and_does_not_block_waiters(tmp_path, signum):
     with ExitStack() as procs:
@@ -231,9 +270,6 @@ def test_bids_order_waiters_but_never_lift_a_limit(tmp_path, capsys):
     def runs():
         return [(w["run"], w["bid"]) for w in cpu.status(tmp_path)["waiters"]]
 
-    def first_eligible(held):  # as `cpu.run` admits
-        return next((path for path, limit, _ in cpu._waiting(tmp_path) if held < limit), None)
-
     def bid(*argv):
         return main(["queue", "bid", *argv, "--cpu", "--directory", str(tmp_path)])
 
@@ -247,7 +283,7 @@ def test_bids_order_waiters_but_never_lift_a_limit(tmp_path, capsys):
             stack.callback(ticket.release)
         assert runs() == [("R-2", 5000), ("R-1", 1000), ("R-3", 1000), ("R-1", 1000)]
         # R-2 outbids everyone but runs only on an empty pool, so the next ticket is admitted.
-        assert _try(tmp_path, 2, waiter_path=b.path, first_eligible=first_eligible) is None
+        assert _try(tmp_path, 2, waiter_path=b.path) is None
 
         assert bid("3000", "--project", "bet") == 64
         assert bid("3000", "--run", "R-1") == 64
@@ -259,6 +295,6 @@ def test_bids_order_waiters_but_never_lift_a_limit(tmp_path, capsys):
         c.path = renamed
         assert bid("4000", "--ticket", cpu.ticket_token(c.path.name)) == 0
         assert runs() == [("R-2", 5000), ("R-3", 4000), ("R-1", 3000), ("R-1", 1000)]
-        lease = _try(tmp_path, 2, waiter_path=d.path, first_eligible=first_eligible)
+        lease = _try(tmp_path, 2, waiter_path=d.path)
         assert lease is not None
         stack.callback(lease.release)

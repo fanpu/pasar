@@ -592,21 +592,23 @@ def _modal_identity(row: dict) -> dict:
     return identity
 
 
-def _wait_reasons(held: int, slots: int, limits: list[int]) -> list[str]:
-    """Why each waiter, in admission order, has not started. A waiter whose own limit is at or
-    below the held count is skipped, and the first other one is next. Pasar sees only the
-    queue, so a next waiter with a slot free is being held back by its own launcher."""
-    limits = [min(limit, slots) for limit in limits]
-    eligible = [i for i, limit in enumerate(limits) if held < limit]
+def _wait_reasons(held: int, slots: int, limits: list[int],
+                  project_blocks: list[str | None] | None = None) -> list[str]:
+    """Explain queue order, skipping waiters at their ticket or project limit."""
+    next_position = None
     reasons = []
     for i, limit in enumerate(limits):
-        if held >= limit:
+        limit = min(limit, slots)
+        if project_blocks is not None and project_blocks[i]:
+            reasons.append(project_blocks[i])
+        elif held >= limit:
             reasons.append(f"no slot free, {held}/{slots} running" if limit == slots
                            else f"waits for fewer than {limit} running")
-        elif i == eligible[0]:
+        elif next_position is None:
+            next_position = i + 1
             reasons.append(f"next · {slots - held} free, its launcher has not taken one")
         else:
-            reasons.append(f"behind #{eligible[0] + 1}")
+            reasons.append(f"behind #{next_position}")
     return reasons
 
 
@@ -648,10 +650,9 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         if capacity:
             held = sum(j["state"] == "running" for j in rows)
             limits = [j["limit"] or capacity.max_jobs for j in queued]
-            blocked = dict(zip((j["id"] for j in queued),
-                               _wait_reasons(held, capacity.max_jobs, limits)))
-        else:
-            blocked = {}
+            reasons = _wait_reasons(held, capacity.max_jobs, limits, [j["blocked"] for j in queued])
+            for job, reason in zip(queued, reasons):
+                job["blocked"] = reason
         jobs = []
         for job in rows:
             record = started.get(job["id"])
@@ -663,8 +664,7 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
                 job = {**job, "name": shown["name"], "question": shown["note"] or job["question"]}
             # `origin`: the machine a job was sent from. `logs`: GET .../logs has its output.
             jobs.append({**job, "origin": (record or {}).get("origin") or None,
-                         "logs": bool(record and Path(record["log"]).exists()),
-                         "blocked": blocked.get(job["id"])})
+                         "logs": bool(record and Path(record["log"]).exists())})
         return jobs
 
     def _start_cpu(*, ref: str, run_dir: Path, cwd: Path, argv: list[str], time_, name: str,

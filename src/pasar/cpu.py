@@ -8,8 +8,8 @@ import os
 import signal
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import closing
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -120,13 +120,14 @@ def try_acquire(
     label: dict,
     *,
     waiter_path: Path | None,
-    first_eligible: Callable[[int], Path | None],
+    first_eligible: Callable[[int], Path | None] | None = None,
     on_acquired: Callable[[], None] | None = None,
     renew: Callable[[], None] | None = None,
 ) -> Slot | None:
     """Take a lease if occupancy is below ``limit`` and the caller is next in line.
 
     ``renew``, ``first_eligible`` and ``on_acquired`` run under the allocation lock.
+    By default, select the first live ticket below its pool and project limits. A custom
     ``first_eligible`` receives the total occupancy and returns the next eligible ticket
     path, or None to admit a caller with no ticket. A caller can pass the returned file
     descriptor to a foreground worker with ``subprocess.Popen(pass_fds=(slot.fd,))``.
@@ -140,16 +141,21 @@ def try_acquire(
             limit = min(limit, capacity.max_jobs)
         slots = max((index + 1 for index, _ in _slot_paths(directory)), default=0)
         free = []
-        held = 0
+        locked = []
         try:
             for index in range(max(slots, limit)):
                 path = directory / f"slot-{index}.lock"
                 fd = _try_lock(path)
                 if fd is None:
-                    held += 1
+                    # Free slots can still have old labels, even while we hold their locks.
+                    locked.append(path)
                 else:
                     free.append((index, fd, path))
-            if held >= limit or not free or first_eligible(held) != waiter_path:
+            if len(locked) >= limit or not free:
+                return None
+            selected = (first_eligible(len(locked)) if first_eligible is not None
+                        else _first_eligible(directory, locked))
+            if selected != waiter_path:
                 return None
             slot = Slot(*free.pop(0))
             try:
@@ -261,6 +267,31 @@ def _waiting(directory: Path, *, cleanup: bool = False) -> Iterator[tuple[Path, 
     yield from sorted(live, key=lambda row: (-_bid(bids, row[0], row[2]), row[0].name))
 
 
+def project_occupancy(holders: list[dict]) -> Counter[str]:
+    """Count live leases by the exact root string supplied by the client."""
+    return Counter(row["root"] for row in holders if isinstance(row.get("root"), str) and row["root"])
+
+
+def project_blocker(ticket: dict, occupied: Counter[str]) -> str | None:
+    limit = ticket.get("max_project_local_parallel")
+    root = ticket.get("root")
+    if type(limit) is int and limit > 0 and isinstance(root, str) and occupied[root] >= limit:
+        return f"project limit, {occupied[root]}/{limit} running"
+    return None
+
+
+def _first_eligible(directory: Path, locked: list[Path]) -> Path | None:
+    holders = []
+    for path in locked:
+        with path.open("rb") as stream:
+            holders.append(_read_label(stream))
+    occupied = project_occupancy(holders)
+    for path, maximum, label in _waiting(directory, cleanup=True):
+        if len(holders) < maximum and project_blocker(label, occupied) is None:
+            return path
+    return None
+
+
 def _scan(directory: Path, *, cleanup: bool) -> Iterator[tuple[Path, int, dict]]:
     now = time.time()
     for path in sorted((directory / "waiting").glob("*")):
@@ -338,15 +369,11 @@ def run(
     ticket = _Ticket(directory, limit, {**label, "root": str(directory.resolve())})
     slot = None
 
-    def first_eligible(held: int) -> Path | None:
-        with closing(_waiting(directory, cleanup=True)) as waiters:
-            return next((path for path, maximum, _ in waiters if held < maximum), None)
-
     try:
         while slot is None:
             slot = try_acquire(
                 directory, limit, label, waiter_path=ticket.path,
-                first_eligible=first_eligible, on_acquired=ticket.release, renew=ticket.renew,
+                on_acquired=ticket.release, renew=ticket.renew,
             )
             if slot is None:
                 time.sleep(POLL_INTERVAL_S)

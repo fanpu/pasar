@@ -85,11 +85,17 @@ through their environment variables, preserving smaller positive integer setting
 
 ## Admission and inspection
 
-Commands start in ticket order among eligible waiters. When the number of held slots reaches a
-waiter's limit, a later waiter with a higher limit can start while capacity permits it. The pool's
+Commands start in descending bid order, breaking ties by ticket order. When the number of held
+slots reaches a waiter's limit, a later waiter with a higher limit can start if space allows. The pool's
 `max_jobs` always caps occupancy when configured. `pasar cpu status` shows active leases and waiting
 tickets with their labels. Active tickets renew while waiting. Process exit releases their locks and
 later admissions remove unlocked ticket files.
+
+Clients sharing a pool can set `max_project_local_parallel` to a positive integer on a JSON
+ticket and put the same nonempty `root` string on each ticket and lease for that project.
+Pasar skips a ticket while that many live leases have its exact root. Other projects can still
+start, and the ticket keeps its bid and place in line. Released slots do not count, even if
+their labels remain on disk. The dashboard shows the project count and cap when they block a job.
 
 Pass the executable and its arguments after `--`. Pasar replaces the launcher with the admitted
 command so it keeps the foreground terminal, output streams, and exit behavior. Keep the workload
@@ -99,10 +105,11 @@ intended for queue inspection and keep the directory accessible only to trusted 
 
 ## Python API
 
-`pasar.cpu.try_acquire(directory, limit, label, *, waiter_path, first_eligible, renew=None,
+`pasar.cpu.try_acquire(directory, limit, label, *, waiter_path, first_eligible=None, renew=None,
 on_acquired=None)` checks occupied CPU slots and the caller's ticket under an allocation lock. The
-queue supplies a `first_eligible(held)` callback and can provide `renew` and `on_acquired` callbacks
-to update and remove its tickets. The allocator applies any configured pool ceiling and returns a
+default selection follows the same rules as `pasar cpu run`. A custom queue can override selection
+with a `first_eligible(held)` callback and provide `renew` and `on_acquired` callbacks to update
+and remove its tickets. The allocator applies any configured pool ceiling and returns a
 `Slot` or `None`. Pass `Slot.fd` to a worker with `subprocess.Popen(pass_fds=(slot.fd,))` and call
 `Slot.release()` to close the parent's reference. The lease lasts until every inherited reference
 closes. Call `pasar.cpu.read_capacity` and `pasar.cpu.thread_environment` when constructing a
