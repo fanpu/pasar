@@ -31,3 +31,34 @@ def test_spend_counts_a_workspace_once_and_marks_an_old_or_broken_file_stale(tmp
     path.write_text(json.dumps(PAYLOAD))
     now[0] = AS_OF + spend.STALE_AFTER_S + 1
     assert reader.view()["status"] == "stale"
+
+
+def test_project_daily_metered_spend_counts_workspaces_once_and_uses_utc_dates():
+    account = {"name": "one", "workspace": "a", "project_daily": {
+        "blue": {"2026-01-01": 1.25, "2026-01-03": 0.1},
+        "red": {"2026-01-02": 0.4},
+    }}
+    view = spend.parse({
+        "month": "2026-01", "fetched_at": "2026-01-04T01:00:00+08:00",
+        "accounts": [
+            account, {**account, "name": "alias"},
+            {"name": "two", "project_daily": {"blue": {"2026-01-03": 0.2}}},
+            {"name": "bad", "error": "private", "project_daily": account["project_daily"]},
+        ],
+    })
+    assert view["projects"] == [
+        {"name": "blue", "daily": [1.25, 0, 0.3]},
+        {"name": "red", "daily": [0, 0.4, 0]},
+    ]
+
+
+def test_optional_project_data_does_not_break_account_spend_or_cross_months():
+    assert spend.parse(PAYLOAD)["projects"] == []
+    account = {**PAYLOAD["accounts"][0], "project_daily": {
+        "bad": [], "empty": {"bad date": 4, "2024-02-01": True, "2024-02-02": "oops"},
+        "blue": {"2024-01-31": 7, "2024-02-29": 5, "2024-03-01": 8},
+    }}
+    view = spend.parse({"month": "2024-02", "fetched_at": "2024-03-01T00:01:00Z",
+                        "accounts": [account]})
+    assert view["accounts"][0]["metered"] == 14
+    assert view["projects"] == [{"name": "blue", "daily": [0] * 28 + [5]}]

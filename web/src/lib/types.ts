@@ -248,12 +248,18 @@ export interface SpendAccount {
   /** Credits this account is allowed to spend this month. */
   credits_spend_limit: number | null;
 }
+export interface ProjectSpend {
+  name: string;
+  /** Metered USD from day one through the last reported day, in UTC. */
+  daily: number[];
+}
 export interface SpendSnapshot {
   status: "fresh" | "stale" | "unknown";
   link: string | null;
   month: string | null;
   as_of: number | null;
   accounts: SpendAccount[];
+  projects?: ProjectSpend[];
 }
 export interface ModalQueueSnapshot {
   accounts: ModalAccount[];

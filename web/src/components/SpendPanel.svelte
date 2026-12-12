@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProjectSpendChart from "./ProjectSpendChart.svelte";
   import { money } from "../lib/cloud";
   import { dur } from "../lib/format";
   import type { SpendAccount, SpendSnapshot } from "../lib/types";
@@ -94,6 +95,12 @@
         </tfoot>
       {/if}
     </table>
+    {#if spend.month && spend.projects?.length}
+      {#key spend.month}
+        <ProjectSpendChart projects={spend.projects} month={spend.month} metered={total(a => a.metered)}
+          partial={readable.length < spend.accounts.length} />
+      {/key}
+    {/if}
   {/if}
 </section>
 
