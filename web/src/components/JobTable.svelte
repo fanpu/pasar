@@ -2,6 +2,7 @@
   import { fmtGib, gib, dur, hm, metric, reasonLabel } from "../lib/format";
   import { jobColor } from "../lib/colors";
   import { jobKey } from "../lib/cluster";
+  import { cpuRamRequest } from "../lib/cpujobs";
   import { mascot } from "../lib/mascot.svelte";
   import { EMPTY_FILTER, effectiveSort, isActive, type Filter, type SortKey, type StateFilter } from "../lib/jobfilter";
   import FilterBar from "./FilterBar.svelte";
@@ -238,9 +239,9 @@
 
   function cardMeta(job: JobView): string {
     if (job.cpu) {
-      if (!isLive(job) && job.cpu.starts === null && !job.cpu.blocked) return `CPU ${cpuUse(job)}`;
-      const time = isLive(job) ? `${dur(job.run_time)} ${expectedText(job)}`.trim() : queuedStart(job);
-      return `${time} · CPU ${cpuUse(job)}`;
+      const time = isLive(job) ? `${dur(job.run_time)} ${expectedText(job)}`.trim()
+        : job.cpu.starts !== null || job.cpu.blocked ? queuedStart(job) : "";
+      return [time, `CPU ${cpuUse(job)}`, cpuRamRequest(job)].filter(Boolean).join(" · ");
     }
     if (isLive(job)) {
       const mem = job.cloud !== null ? `${job.cloud.gpu} · ${job.cloud.target}` : `${gib(job.usage ?? 0)}/${gib(job.limit)} GiB`;
@@ -305,6 +306,7 @@
       {#if job.cpu}
         <div class="meter">
           <div class="small">{cpuUse(job)}</div>
+          {#if job.cpu.memory_budgeted}<div class="small">{cpuRamRequest(job)}</div>{/if}
           {#if isLive(job)}
             {@const want = job.cpu.threads ?? 1}
             <div class="small faint" title="observed CPU use, in cores">{cores(job.cpu.cpu_pct)} cores used</div>

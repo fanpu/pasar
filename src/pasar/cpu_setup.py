@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from pasar.admission import allocation_lock
-from pasar.cpu import MAX_SLOTS, Capacity, read_capacity, validate_limit
+from pasar.cpu import MAX_SLOTS, Capacity, read_capacity, ticket_token, validate_limit
 
 GIB = 1024**3
 MEMORY_PER_JOB = 8 * GIB
@@ -148,25 +148,36 @@ def recommend(cpus: int | None, memory: int | None) -> tuple[Capacity, str]:
 
 def install(
     directory: Path, recommendation: Capacity, *, update: bool = False,
-    limit: int | None = None, threads: int | None = None,
+    limit: int | None = None, threads: int | None = None, memory: int | None = None,
 ) -> tuple[Capacity, bool]:
     """Atomically install settings, preserving existing manual settings without update."""
     chosen = Capacity(
         recommendation.max_jobs if limit is None else validate_limit(limit),
         recommendation.threads_per_job if threads is None else validate_limit(threads),
     )
+    if memory is not None and (type(memory) is not int or not 0 < memory < 2**63):
+        raise ValueError("--memory must be a positive RAM budget in bytes below 2^63")
     with allocation_lock(directory):
         if not update and (existing := read_capacity(directory)) is not None:
-            if limit is not None or threads is not None:
+            if limit is not None or threads is not None or memory is not None:
                 raise ValueError("capacity.json already exists; use --update to replace it")
             return existing, False
-        fd, filename = tempfile.mkstemp(dir=directory, prefix=".capacity-")
-        temp = Path(filename)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(asdict(chosen), stream, indent=2)
-                stream.write("\n")
-            temp.replace(directory / "capacity.json")
-        finally:
-            temp.unlink(missing_ok=True)
+        if memory is not None:
+            # Capture existing tickets before increasing concurrency. The token
+            # remains stable when a client refreshes its individual slot limit.
+            tokens = sorted(ticket_token(p.name) for p in (directory / "waiting").glob("*-*-*"))
+            _write(directory / "memory.json", {"memory_bytes": memory, "grandfathered": tokens})
+        _write(directory / "capacity.json", asdict(chosen))
     return chosen, True
+
+
+def _write(path: Path, value: dict) -> None:
+    fd, filename = tempfile.mkstemp(dir=path.parent, prefix=".capacity-")
+    temp = Path(filename)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, indent=2)
+            stream.write("\n")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)

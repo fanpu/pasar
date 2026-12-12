@@ -53,7 +53,7 @@ repository is bundled and sent along, and `pasar pull` brings back the job's dir
 
     pasar submit --on spark --time 2h -- .venv/bin/python train.py    # prints spark·12
     pasar submit --on any --time 2h -- .venv/bin/python train.py      # where it starts soonest
-    pasar submit --cpu --on mini --time 20m -- python sweep.py        # a background CPU job
+    pasar submit --cpu --mem 2G --on mini --time 20m -- python sweep.py        # a background CPU job
     pasar pull spark·12                                               # into ./pasar-pulls/spark-12/
 
 See [docs/jobs.md](docs/jobs.md) for writing jobs that checkpoint and resume, and
@@ -66,7 +66,7 @@ uses the local filesystem and works without `pasard`, systemd, a GPU, or a cloud
 From the clone, install the CLI with `uv tool install .`.
 
     pasar cpu setup
-    pasar cpu run --name report --time 20m -- python build_report.py --format html
+    pasar cpu run --name report --mem 2G --time 20m -- python build_report.py --format html
     pasar cpu status
 
 CPU jobs appear on the main dashboard beside GPU jobs: in the tiles, as a CPU lane in the

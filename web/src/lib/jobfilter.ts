@@ -87,7 +87,7 @@ export function effectiveSort(f: Filter): Sort {
   return f.sort ?? { key: "id", desc: true };
 }
 
-// Sort-key semantics: id/bid/memory(limit)/submitted(submit_time) are plain numeric fields;
+// Sort-key semantics: id/bid/submitted(submit_time) are plain numeric fields;
 // name/by(submitter) use localeCompare; state uses this fixed order; time is run_time once a job
 // has started, else est_runtime; ended (end_time) sorts unset values last regardless of direction.
 const STATE_ORDER: JobState[] = ["running", "stopping", "awaiting", "queued", "failed", "completed", "cancelled"];
@@ -96,13 +96,17 @@ function timeValue(job: JobView): number {
   return job.start_time !== null ? job.run_time : job.est_runtime;
 }
 
+function memoryValue(job: JobView): number {
+  return job.cpu?.memory_budgeted ? job.mem_request ?? 0 : job.limit;
+}
+
 function rawCompare(key: Exclude<SortKey, "ended">, a: JobView, b: JobView): number {
   switch (key) {
     case "id": return a.id - b.id;
     case "name": return a.name.localeCompare(b.name);
     case "state": return STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state);
     case "bid": return a.bid - b.bid;
-    case "memory": return a.limit - b.limit;
+    case "memory": return memoryValue(a) - memoryValue(b);
     case "time": return timeValue(a) - timeValue(b);
     case "submitted": return a.submit_time - b.submit_time;
     case "by": return a.submitter.localeCompare(b.submitter);

@@ -19,7 +19,7 @@ from fastapi.responses import (
     PlainTextResponse,
     StreamingResponse,
 )
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictInt, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from pasar import __version__, cpu, modal_accounts, remote
@@ -109,7 +109,7 @@ class RemoteJobBody(BaseModel):
     note: str = ""
     tags: list[str] = []
     submitter: str = ""
-    mem: str | int | None = None
+    mem: str | StrictInt | None = None
     bid: int | None = Field(default=None, ge=0, le=_MAX_INT)
     preempt: bool = False
     preemptible: bool = True
@@ -125,8 +125,9 @@ class CpuJobBody(BaseModel):
     time: str | int
     cwd: str
     name: str = ""
+    mem: str | StrictInt | None = None
 
-    _bounded_time = field_validator("time")(_bounded)
+    _bounded_mixed = field_validator("time", "mem")(_bounded)
     _absolute_cwd = field_validator("cwd")(_absolute)
 
 
@@ -593,14 +594,14 @@ def _modal_identity(row: dict) -> dict:
 
 
 def _wait_reasons(held: int, slots: int, limits: list[int],
-                  project_blocks: list[str | None] | None = None) -> list[str]:
-    """Explain queue order, skipping waiters at their ticket or project limit."""
+                  blocks: list[str | None] | None = None) -> list[str]:
+    """Explain queue order, skipping waiters blocked by slot, project or memory limits."""
     next_position = None
     reasons = []
     for i, limit in enumerate(limits):
         limit = min(limit, slots)
-        if project_blocks is not None and project_blocks[i]:
-            reasons.append(project_blocks[i])
+        if blocks is not None and blocks[i]:
+            reasons.append(blocks[i])
         elif held >= limit:
             reasons.append(f"no slot free, {held}/{slots} running" if limit == slots
                            else f"waits for fewer than {limit} running")
@@ -638,6 +639,8 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         return {
             "gpu_dashboard": gpu_dashboard,
             "capacity": asdict(capacity) if capacity else None,
+            "memory_bytes": recorder.memory_bytes,
+            "memory_reserved": recorder.memory_reserved,
             "host": recorder.host(),
             "jobs": _cpu_jobs(),
         }
@@ -668,20 +671,24 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         return jobs
 
     def _start_cpu(*, ref: str, run_dir: Path, cwd: Path, argv: list[str], time_, name: str,
-                   origin: str, workdir: Path | None) -> dict:
+                   mem: str | int | None, origin: str, workdir: Path | None) -> dict:
         try:
             seconds = parse_duration(time_)
-        except ValueError as exc:
+            mem_request = None if mem is None else parse_size(mem)
+            cpu.validate_memory(recorder.directory, mem_request)
+        except (ValueError, OverflowError) as exc:
             raise HTTPException(422, str(exc)) from None
         name = name or Path(argv[0]).name or "job"
         proc = remote.spawn_cpu(ref=ref, run_dir=run_dir, cwd=cwd, argv=argv, name=name,
-                                time_=f"{seconds}s", queue_dir=recorder.directory)
+                                time_=f"{seconds}s", queue_dir=recorder.directory,
+                                mem_request=mem_request)
         record = {"ref": ref, "kind": "cpu", "origin": origin, "pid": proc.pid,
                   "workdir": str(workdir) if workdir else None,
                   "log": str(run_dir / remote.LOG_NAME), "cpu_id": None,
                   "created_at": time.time()}
         remote.save(record)
-        label = {"name": name, "run": name, "project": "Pasar", "est_runtime": seconds}
+        label = {"name": name, "run": name, "project": "Pasar", "est_runtime": seconds,
+                 "mem_request": mem_request}
         found = remote.wait_for_cpu_id(recorder, proc, label)
         if found is None:
             raise HTTPException(504, f"the CPU job did not queue within "
@@ -698,7 +705,7 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
             raise HTTPException(422, f"working directory does not exist: {body.cwd}")
         ref = remote.new_ref()
         return _start_cpu(ref=ref, run_dir=remote.default_directory() / ref, cwd=Path(body.cwd),
-                          argv=body.argv, time_=body.time, name=body.name, origin="",
+                          argv=body.argv, time_=body.time, name=body.name, mem=body.mem, origin="",
                           workdir=None)
 
     @app.post("/api/remote/jobs", status_code=201)
@@ -749,7 +756,7 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
             if body.cpu:
                 return await asyncio.to_thread(
                     _start_cpu, ref=ref, run_dir=workdir, cwd=cwd, argv=body.argv,
-                    time_=body.time, name=body.name, origin=body.origin, workdir=workdir)
+                    time_=body.time, name=body.name, mem=body.mem, origin=body.origin, workdir=workdir)
             submitter = f"{body.submitter}@{body.origin}" if body.origin else body.submitter
             command = body.argv[0] if len(body.argv) == 1 else shlex.join(body.argv)
             job = await submit_gpu(SubmitBody(

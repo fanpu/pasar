@@ -124,12 +124,15 @@ def remove_workdir(record: dict, directory: Path | None = None) -> None:
 # ---- background CPU jobs
 
 def spawn_cpu(*, ref: str, run_dir: Path, cwd: Path, argv: list[str], name: str, time_: str,
-              queue_dir: Path) -> subprocess.Popen:
+              queue_dir: Path, mem_request: int | None = None) -> subprocess.Popen:
     """Start `pasar cpu run` for `argv` in `cwd`, in a session of its own so it outlives a
     pasard restart, with its output in `run_dir`."""
     run_dir.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, "-m", "pasar.cli", "cpu", "run", "--directory", str(queue_dir),
-               "--name", name, "--time", time_, "--", *argv]
+               "--name", name, "--time", time_]
+    if mem_request is not None:
+        command.extend(["--mem", str(mem_request)])
+    command.extend(["--", *argv])
     with (run_dir / LOG_NAME).open("ab") as log:
         proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, start_new_session=True)

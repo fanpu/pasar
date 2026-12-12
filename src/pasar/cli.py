@@ -376,9 +376,11 @@ def build_parser() -> Parser:
                          help="math library thread cap (default: pool thread ceiling or 1)")
     cpu_run.add_argument("--name", help="label shown in queue status (default: executable name)")
     cpu_run.add_argument("--time", help="estimated runtime shown on the dashboard, e.g. 2h30m")
+    cpu_run.add_argument("--mem", help="estimated peak RAM, e.g. 2G (required in pools with a RAM budget)")
     cpu_run.add_argument("command", nargs=argparse.REMAINDER,
                          help="command and arguments, following --")
     cpu_status.add_argument("--json", action="store_true", help="machine-readable output")
+    setup.add_argument("--memory", help="set shared RAM budget, e.g. 18G, and require --mem on new jobs")
     setup.add_argument("--update", action="store_true", help="replace existing pool settings")
     setup.add_argument("--limit", type=int, help="override recommended maximum jobs")
     setup.add_argument("--threads", type=int, help="override recommended threads per job")
@@ -399,7 +401,8 @@ def build_parser() -> Parser:
 
     s = add("submit", "queue a job")
     s.add_argument("--time", required=True, help="estimated runtime, e.g. 2h30m")
-    s.add_argument("--mem", help="share the GPU, reserving this much memory (e.g. 24G); omit for the whole GPU (recommended)")
+    s.add_argument("--mem", help="with --cpu, estimate peak RAM (required in pools with a RAM budget). "
+                   "For GPU jobs, reserve this much GPU memory (e.g. 24G) or omit for the whole GPU (recommended)")
     s.add_argument("--bid", type=int, help="priority (default 1000); higher bids go first")
     s.add_argument("--preempt", action="store_true", help="may stop running jobs with a lower bid to start now (never carried over)")
     s.add_argument("--non-preemptible", action="store_true",
@@ -519,7 +522,8 @@ def run(args, client: httpx.Client) -> int:
             if machine is not None and machine != cluster["self"]:
                 return submit_remote(client, args, machine, cluster["self"], command, cwd, out)
         if args.cpu:
-            body = {"argv": command, "cwd": cwd, "time": args.time, "name": args.name}
+            body = {"argv": command, "cwd": cwd, "time": args.time, "name": args.name,
+                    "mem": args.mem}
             result = call(client, "POST", "/api/cpu/jobs", json=body)
             if out:
                 out(result)
@@ -652,13 +656,23 @@ def print_submitted(result: dict) -> None:
 def choose_machine(cluster: dict, args) -> tuple[str, str]:
     """For `--on any`: a reachable machine that can start the job now, else the one with the
     fewest jobs queued ahead of it, this machine on a tie. Returns it and a line saying why."""
-    mem = parse_size(args.mem) if args.mem else None
+    try:
+        mem = parse_size(args.mem) if args.mem is not None else None
+    except (ValueError, OverflowError) as exc:
+        raise ApiError(f"invalid --mem value {args.mem!r}") from exc
+    if args.cpu and mem is not None and mem <= 0:
+        raise ApiError("--mem must be positive")
     rows = []
+    rejected = False
     for m in cluster["machines"]:
         if not m["reachable"]:
             continue
         if args.cpu:
             if not m.get("cpu"):
+                continue
+            budget = m["cpu"].get("memory_bytes")
+            if budget is not None and (mem is None or mem > budget):
+                rejected = True
                 continue
             jobs = m["cpu"]["jobs"]
             slots = (m["cpu"].get("capacity") or {}).get("max_jobs") or 1
@@ -666,6 +680,10 @@ def choose_machine(cluster: dict, args) -> tuple[str, str]:
             queued = sum(j["state"] == "queued" for j in jobs)
             can = free > 0 and queued == 0
             room = f"{free} free CPU slot(s)"
+            if budget is not None:
+                available = max(0, budget - m["cpu"].get("memory_reserved", 0))
+                can = can and available >= mem
+                room += f", {fmt_gib(available)} RAM free"
         else:
             if not m.get("snapshot"):
                 continue
@@ -676,6 +694,10 @@ def choose_machine(cluster: dict, args) -> tuple[str, str]:
             room = f"{fmt_gib(max(0, status['free']))} GPU memory free"
         rows.append((not can, queued, not m["self"], m["name"], room))
     if not rows:
+        if rejected:
+            if mem is None:
+                raise ApiError("all reachable CPU pools require --mem with an estimate of peak RAM")
+            raise ApiError(f"--mem {args.mem} exceeds every reachable CPU pool's RAM budget")
         kind = "CPU queue" if args.cpu else "GPU"
         raise ApiError(f"--on any: no reachable machine has a {kind}")
     cannot, queued, _, name, room = min(rows)
@@ -793,14 +815,23 @@ def run_cpu(args: argparse.Namespace) -> int:
     directory = (args.directory or cpu.default_directory()).expanduser()
     if args.cpu_cmd == "setup":
         recommended, rationale = cpu_setup.recommend(*cpu_setup.detect_resources())
+        try:
+            memory = parse_size(args.memory) if args.memory is not None else None
+        except OverflowError as exc:
+            raise ValueError("invalid --memory value") from exc
         capacity, wrote = cpu_setup.install(
             directory, recommended, update=args.update, limit=args.limit, threads=args.threads,
+            memory=memory,
         )
-        print(rationale)
-        print(f"Recommended {recommended.max_jobs} job(s), "
-              f"{recommended.threads_per_job} thread(s) per job.")
+        budget = cpu.memory_budget(directory)
+        if budget is None:
+            print(rationale)
+            print(f"Recommended {recommended.max_jobs} job(s), "
+                  f"{recommended.threads_per_job} thread(s) per job.")
         print(f"{'Saved' if wrote else 'Kept'} {capacity.max_jobs} job(s), "
               f"{capacity.threads_per_job} thread(s) per job in {directory / 'capacity.json'}.")
+        if budget is not None:
+            print(f"CPU RAM budget {fmt_gib(budget)}. New jobs require --mem.")
         return 0
     if args.cpu_cmd == "run":
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -810,7 +841,12 @@ def run_cpu(args: argparse.Namespace) -> int:
         if not name.strip():
             raise ValueError("name must not be blank")
         est_runtime = None if args.time is None else parse_duration(args.time)
-        cpu.run(directory, args.limit, name, command, threads=args.threads, est_runtime=est_runtime)
+        try:
+            mem_request = parse_size(args.mem) if args.mem is not None else None
+        except OverflowError as exc:
+            raise ValueError(f"invalid --mem value {args.mem!r}") from exc
+        cpu.run(directory, args.limit, name, command, threads=args.threads, est_runtime=est_runtime,
+                mem_request=mem_request)
         return 0
 
     snapshot = cpu.status(directory)
@@ -818,14 +854,24 @@ def run_cpu(args: argparse.Namespace) -> int:
         print(json.dumps(snapshot))
         return 0
     if capacity := snapshot["capacity"]:
-        print(f"Pool capacity is {capacity['max_jobs']} jobs and "
-              f"{capacity['threads_per_job']} threads per job.")
+        threads = capacity["threads_per_job"]
+        unit = "thread" if threads == 1 else "threads"
+        print(f"Pool capacity is {capacity['max_jobs']} jobs and {threads} {unit} per job.")
+    budget = snapshot["memory_bytes"]
+    if budget is not None:
+        print(f"RAM reserved {fmt_gib(snapshot['memory_reserved'])} of {fmt_gib(budget)}. New jobs require --mem.")
+
+    def ram(row):
+        if type(row.get("mem_request")) is int:
+            return f"  RAM {fmt_gib(row['mem_request'])}"
+        return "  RAM unknown (legacy)" if budget is not None else ""
+
     for entry in snapshot["holders"]:
         label = entry.get("name") or entry.get("run") or "unnamed"
-        print(f"running  slot {entry['slot']}  {label} (pid {entry.get('pid', '?')})")
+        print(f"running  slot {entry['slot']}  {label} (pid {entry.get('pid', '?')}){ram(entry)}")
     for entry in snapshot["waiters"]:
         label = entry.get("name") or entry.get("run") or "unnamed"
-        print(f"waiting  limit {entry['limit']}  bid {entry['bid']}  {label} (pid {entry.get('pid', '?')})")
+        print(f"waiting  limit {entry['limit']}  bid {entry['bid']}  {label} (pid {entry.get('pid', '?')}){ram(entry)}")
     if not snapshot["holders"] and not snapshot["waiters"]:
         print("CPU queue is empty.")
     return 0

@@ -31,13 +31,17 @@ in this guide requires it.
 
 ## Running local CPU work
 
-On macOS and Linux, `pasar cpu run --name build -- python build.py` waits for a slot and runs the
+On macOS and Linux, `pasar cpu run --name build --mem 2G -- python build.py` waits for a slot and runs the
 command in the foreground. Use the shared queue directory and its existing capacity settings.
 Inspect it with `pasar cpu status --json`. `pasar cpu setup` can initialize a pool's limits using
 the resources available to its host. All three commands accept `--directory DIR` and work
 without a daemon connection.
 
-`pasar submit --cpu --time 20m -- python build.py` runs the same kind of job in the background
+Estimate peak RAM for the command and its children with `--mem` (for example, `2G`).
+Pools with a RAM budget require this estimate for all new CPU jobs. A job waits until
+its request fits alongside running jobs. The reservation does not cap actual usage.
+
+`pasar submit --cpu --mem 2G --time 20m -- python build.py` runs the same kind of job in the background
 through pasard, in the current directory, and prints its id with the machine name (`mini·c3`). Its output is at
 `GET /api/cpu/jobs/{id}/logs`.
 

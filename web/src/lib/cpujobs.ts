@@ -1,6 +1,6 @@
-// CPU jobs as dashboard jobs. Pasar sees them only through the CPU pool's leases and tickets
-// (`/api/cpu`), so they carry no bid, memory request, logs or exit status; everything else reads
-// the same as a GPU job and goes through the same tiles, schedule and table.
+// The dashboard builds CPU jobs from the pool's leases and tickets (`/api/cpu`).
+// They share the GPU job view but have no logs or exit status.
+import { fmtGib } from "./format";
 import type { CpuJobRow, CpuSnapshot, JobView } from "./types";
 
 /** CPU job ids live in their own sequence; they're negated so they never collide with a GPU
@@ -19,6 +19,11 @@ export function isCpuJob(job: Pick<JobView, "id">): boolean {
   return job.id < 0;
 }
 
+export function cpuRamRequest(job: JobView): string {
+  if (!job.cpu?.memory_budgeted) return "";
+  return job.mem_request === null ? "no RAM request" : `${fmtGib(job.mem_request)} requested`;
+}
+
 /** Projected starts for queued jobs, first in first out: each takes the slot that frees up
  * first. A running or queued job with no estimate holds its slot for an unknown time, so once
  * every slot is in that state, later jobs get no projection. A ticket whose own limit is at or
@@ -31,9 +36,16 @@ function project(snap: CpuSnapshot, now: number): Map<number, { slot: number; st
     free[r.slot] = r.est_runtime === null ? Infinity : Math.max(now, (r.started_at ?? now) + r.est_runtime);
   }
   const held = snap.jobs.filter((r) => r.state === "running").length;
+  const availableRam = snap.memory_bytes != null && snap.memory_reserved != null
+    ? snap.memory_bytes - snap.memory_reserved : null;
   const out = new Map<number, { slot: number; start: number; end: number | null }>();
   const queued = snap.jobs.filter((r) => r.state === "queued").sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
   for (const r of queued) {
+    // The server may report a project cap first. A free slot alone cannot predict
+    // when enough RAM will be released, even if the job has another blocker.
+    if (snap.memory_bytes != null && r.blocked?.startsWith("RAM")) continue;
+    const request = r.mem_request ?? snap.memory_bytes;
+    if (availableRam != null && request != null && request > availableRam) continue;
     if (r.limit !== null && r.limit <= held) continue;
     let slot = 0;
     for (let i = 1; i < free.length; i++) if (free[i] < free[slot]) slot = i;
@@ -62,7 +74,7 @@ export function cpuJobs(snap: CpuSnapshot | null, now: number): JobView[] {
       state: r.state === "ended" ? "completed" : r.state,
       reason: null, summary: "", stop_requested: null, bid: r.bid ?? 1000, command: "", cwd: "",
       note: [r.name && r.run !== r.name ? r.run : null, r.question].filter(Boolean).join(" · "), tags: [], submitter: r.project ?? "",
-      git_commit: null, mode: "shared", mem_request: null, limit: 0, usage: null, over_limit: false,
+      git_commit: null, mode: "shared", mem_request: r.mem_request ?? null, limit: 0, usage: null, over_limit: false,
       peak: 0, est_runtime: est, run_time: runTime, remaining: Math.max(0, est - runTime),
       expected_runtime: est, eta_source: "estimate", preemptible: false, preempt: false, grace: 0,
       retries: 0, retries_used: 0, submit_time: queuedAt, queue_time: queuedAt, start_time: start,
@@ -73,6 +85,7 @@ export function cpuJobs(snap: CpuSnapshot | null, now: number): JobView[] {
       cloud: null,
       cpu: {
         slot: r.slot ?? p?.slot ?? null, position: r.position, threads: r.threads, cpu_pct: r.cpu_pct,
+        memory_budgeted: snap.memory_bytes != null,
         est_kind: r.est_runtime === null ? null : r.est_kind, starts: p?.start ?? null,
         blocked: r.blocked ?? null,
       },

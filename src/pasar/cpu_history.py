@@ -105,6 +105,8 @@ class CpuRecorder:
         self.path = default_path() if path is None else path
         self.clock, self.processes = clock, processes
         self.cpus, self.memory = cpu_setup.detect_resources() if resources is None else resources
+        self.memory_bytes: int | None = None
+        self.memory_reserved = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -152,6 +154,8 @@ class CpuRecorder:
         record["pid"] = row["pid"] if type(row.get("pid")) is int else None
         record["limit"] = _count(row.get("limit")) or record.get("limit")
         record["threads"] = _count(row.get("threads"))
+        if type(row.get("mem_request")) is int and row["mem_request"] > 0:
+            record["mem_request"] = row["mem_request"]
         if (estimate := _number(row.get("est_runtime"))) is not None:
             record["est_runtime"], record["est_kind"] = estimate, "estimate"
         elif (timeout := _number(row.get("timeout_s"))) is not None:
@@ -164,6 +168,8 @@ class CpuRecorder:
         with self._lock:
             now = self.clock()
             snapshot = cpu.status(self.directory)
+            self.memory_bytes = snapshot["memory_bytes"]
+            self.memory_reserved = snapshot["memory_reserved"]
             processes = self.processes()
             active = {r["key"]: r for r in self._jobs if r["state"] != "ended"}
             tickets = {f"ticket:{row['ticket']}" for row in snapshot["waiters"]}
@@ -194,7 +200,8 @@ class CpuRecorder:
                     record["queued_at"] = _number(row.get("queued_at")) or now
                 self._update(record, row)
                 record["position"], record["bid"] = position, row.get("bid")
-                record["blocked"] = cpu.project_blocker(row, occupied)
+                record["blocked"] = (cpu.project_blocker(row, occupied)
+                                     or cpu.memory_blocker(row, self.memory_bytes, self.memory_reserved))
                 seen.add(key)
             for record in active.values():
                 if record["key"] not in seen:
@@ -247,6 +254,7 @@ class CpuRecorder:
                 "ended_at": r["ended_at"], "est_runtime": r.get("est_runtime"),
                 "est_kind": r.get("est_kind"), "cpu_pct": self._cpu.get(r["id"]),
                 "bid": r.get("bid"),
+                **({"mem_request": r["mem_request"]} if "mem_request" in r else {}),
             } for r in self._jobs]
 
     def record(self, job_id: int) -> dict | None:

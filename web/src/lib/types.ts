@@ -68,11 +68,13 @@ export interface CpuSlotJob {
   slot: number | null;
   position: number | null;
   threads: number | null;
+  /** Older jobs may have no RAM request even when their pool now requires one. */
+  memory_budgeted?: boolean;
   /** Observed use, 100 = one core; null when it can't be attributed to this job. */
   cpu_pct: number | null;
   /** "timeout" when the only known bound is the job's time limit, so the end is "up to". */
   est_kind: "estimate" | "timeout" | null;
-  /** Projected start for a queued job, in FIFO order; null when an earlier job has no end. */
+  /** Projected start in queue order, null if a slot or RAM blocker prevents an estimate. */
   starts: number | null;
   blocked: string | null;
 }
@@ -189,6 +191,7 @@ export interface CpuJobRow {
   position: number | null;
   limit: number | null;
   threads: number | null;
+  mem_request?: number | null;
   queued_at: number | null;
   started_at: number | null;
   ended_at: number | null;
@@ -204,6 +207,9 @@ export interface CpuJobRow {
 export interface CpuSnapshot {
   gpu_dashboard: boolean;
   capacity: { max_jobs: number; threads_per_job: number } | null;
+  /** Pool budget and reservations in bytes, separate from the host's physical RAM. */
+  memory_bytes?: number | null;
+  memory_reserved?: number;
   host: CpuHost | null;
   jobs: CpuJobRow[];
 }

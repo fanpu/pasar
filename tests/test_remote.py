@@ -13,6 +13,7 @@ from pasar.api import create_app, create_cpu_app
 from pasar.cli import EX_API, build_parser, choose_machine, main
 from pasar.cluster import Cluster
 from pasar.config import ClusterConfig, Config
+from pasar.units import GiB
 from tests.test_cluster import Peers
 
 
@@ -113,9 +114,16 @@ def test_gpu_job_goes_to_the_gpu_peer_and_a_cpu_only_peer_refuses_it(mini, daemo
     assert not cwd.exists()  # pulled without --keep: removed on spark
 
 
-def test_cpu_job_runs_on_the_peer_and_cancel_frees_its_slot(mini, repo, capsys):
+@pytest.fixture
+def budget():
+    directory = cpu.default_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "memory.json").write_text(json.dumps({"memory_bytes": 2 * GiB}))
+
+
+def test_cpu_job_runs_on_the_peer_and_cancel_frees_its_slot(mini, repo, capsys, budget):
     code, out = pasar(mini, capsys, "submit", "--cpu", "--on", "cpubox", "--time", "1m",
-                      "--name", "sleeper", "--json", "--", "python3", "-c",
+                      "--mem", "1.5G", "--name", "sleeper", "--json", "--", "python3", "-c",
                       "print('started', flush=True); import time; time.sleep(60)")
     assert code == 0, out
     result = json.loads(out)
@@ -123,11 +131,13 @@ def test_cpu_job_runs_on_the_peer_and_cancel_frees_its_slot(mini, repo, capsys):
     job_id = result["id"]
     base = f"/api/machines/cpubox/cpu/jobs/{job_id}"
 
-    listed = mini.get("/api/machines/cpubox/cpu").json()["jobs"]
-    (job,) = [j for j in listed if j["id"] == job_id]
-    assert job["name"] == "sleeper" and job["origin"] == "mini" and job["logs"]
-    assert job["state"] in ("queued", "running")
     wait_until(lambda: "started" in mini.get(f"{base}/logs").json()["text"])
+    listed = mini.get("/api/machines/cpubox/cpu").json()
+    (job,) = [j for j in listed["jobs"] if j["id"] == job_id]
+    assert job["name"] == "sleeper" and job["origin"] == "mini" and job["logs"]
+    assert job["state"] == "running"
+    assert listed["memory_bytes"] == 2 * GiB
+    assert listed["memory_reserved"] == job["mem_request"] == 1536 * 1024**2
 
     assert mini.post(f"{base}/cancel").status_code == 200
     wait_until(lambda: next(j for j in mini.get("/api/machines/cpubox/cpu").json()["jobs"]
@@ -136,21 +146,31 @@ def test_cpu_job_runs_on_the_peer_and_cancel_frees_its_slot(mini, repo, capsys):
     assert mini.post(f"{base}/cancel").status_code == 409
 
 
-def test_a_local_cpu_job_that_ends_between_samples_still_gets_an_id(mini, repo, capsys):
-    code, out = pasar(mini, capsys, "submit", "--cpu", "--time", "1m", "--json", "--",
+def test_a_local_cpu_job_that_ends_between_samples_still_gets_an_id(mini, repo, capsys, budget):
+    code, out = pasar(mini, capsys, "submit", "--cpu", "--time", "1m", "--mem", "1G", "--json", "--",
                       "python3", "-c", "open('done.txt', 'w').write('ok')")
     assert code == 0, out
     job_id = json.loads(out)["id"]
     wait_until(lambda: (repo / "src" / "done.txt").exists())  # ran in place
     (job,) = [j for j in mini.get("/api/cpu").json()["jobs"] if j["id"] == job_id]
     assert job["origin"] is None and job["logs"]
+    assert job["mem_request"] == GiB
 
 
-def _machine(name, me, *, cpu_slots=None, cpu_states=(), free=None, queued=0):
+@pytest.mark.parametrize(("target", "mem"), [("local", []), ("cpubox", ["--mem", "3G"])])
+def test_cpu_rejects_missing_or_oversized_ram_before_launch(mini, repo, capsys, budget, target, mem):
+    code, out = pasar(mini, capsys, "submit", "--cpu", "--on", target, "--time", "1m",
+                      *mem, "--", "true")
+    assert code == EX_API and "--mem" in out, out
+    assert not remote.records()
+
+
+def _machine(name, me, *, cpu_slots=None, cpu_states=(), budget=None, reserved=0, free=None, queued=0):
     snapshot = None if free is None else {
         "status": {"free": free, "pool": 100}, "jobs": [{"state": "queued"}] * queued}
     return {"name": name, "self": me, "reachable": True, "snapshot": snapshot,
             "cpu": {"capacity": {"max_jobs": cpu_slots} if cpu_slots else None,
+                    "memory_bytes": budget, "memory_reserved": reserved,
                     "jobs": [{"state": s} for s in cpu_states]}}
 
 
@@ -160,6 +180,11 @@ def _machine(name, me, *, cpu_slots=None, cpu_states=(), free=None, queued=0):
      ["--cpu"], "spark"),
     ([_machine("spark", False, cpu_slots=2), _machine("mini", True, cpu_slots=2)],
      ["--cpu"], "mini"),
+    # A free slot also needs enough unreserved RAM. An undersized pool cannot queue the job.
+    ([_machine("mini", True, cpu_slots=2, cpu_states=["running"], budget=40, reserved=30),
+      _machine("spark", False, budget=40)], ["--cpu", "--mem", "20"], "spark"),
+    ([_machine("mini", True, budget=10),
+      _machine("spark", False, cpu_states=["running"], budget=40)], ["--cpu", "--mem", "20"], "spark"),
     # Neither can start it now: fewest queued ahead, this machine on a tie.
     ([_machine("mini", True, cpu_states=["running", "queued"]),
       _machine("spark", False, cpu_states=["running", "queued"])], ["--cpu"], "mini"),

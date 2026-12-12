@@ -51,8 +51,8 @@
   const slots = $derived(cpu?.capacity?.max_jobs ?? 0);
   const host = $derived(cpu?.host ?? null);
   const cpuSegments = $derived(cpuRunning.map((j) => ({ label: `#${jobLabel(j.id, j.machine)} ${j.name}`, color: jobColor(j), percent: pct(1, slots) })));
-  // Slots, requested threads and observed use are three different numbers: a slot is the only
-  // thing the queue enforces; threads are what jobs were told to use; use is measured.
+  // The queue accounts for slots and, when configured, RAM. Threads are what jobs were
+  // told to use. Observed use is measured independently.
   // Labels from clients that don't record threads count as unknown, not as zero.
   const threads = $derived(cpuRunning.some((j) => j.cpu?.threads)
     ? `${cpuRunning.reduce((n, j) => n + (j.cpu?.threads ?? 0), 0)} threads requested`
@@ -63,6 +63,7 @@
   });
   const basis = $derived.by(() => {
     if (!host || host.cpus === null || host.memory_bytes === null) return null;
+    if (cpu?.memory_bytes != null) return `host has ${host.cpus} CPUs and ${gib(host.memory_bytes)} GiB`;
     const keep = host.reserved_cpus !== null && host.reserved_memory_bytes !== null
       ? ` · keeps ${host.reserved_cpus} CPUs and ${gib(host.reserved_memory_bytes)} GiB for the OS and other work`
       : "";
@@ -103,6 +104,12 @@
   <StatTile label="CPU slots" aside={`${Math.max(0, slots - cpuRunning.length)} free${cpuQueued ? ` · ${cpuQueued} queued` : ""}`}
     value={cpuRunning.length} unit={`/ ${slots} jobs running`}>
     <PoolBar segments={cpuSegments} />
+    {#if cpu.memory_bytes != null}
+      <div class="small">RAM reserved {cpu.memory_reserved == null ? "–" : gib(cpu.memory_reserved)} / {gib(cpu.memory_bytes)} GiB</div>
+      {#if cpuRunning.some((j) => j.mem_request === null)}
+        <div class="small faint">The pool reserves its full budget until all running jobs without RAM estimates finish.</div>
+      {/if}
+    {/if}
     <div class="small faint">{threads} · {observed === null ? "use not measured" : `${observed.toFixed(1)} cores in use`}{basis ? ` · ${basis}` : ""}</div>
   </StatTile>
   <StatTile label="CPU use" aside="whole host" faintAside value={hostCpu === null ? "–" : Math.round(hostCpu)} unit={hostCpu === null ? undefined : "% busy"}>

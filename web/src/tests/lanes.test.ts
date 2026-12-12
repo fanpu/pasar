@@ -1,12 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { mergeModal } from "../lib/cluster";
-import type { ModalAccount } from "../lib/types";
-import { cloudLanes } from "../lib/lanes";
-import { job, NOW } from "./fixtures";
+import { cpuJobs } from "../lib/cpujobs";
+import type { CpuJobRow, ModalAccount } from "../lib/types";
+import { cloudLanes, cpuLane } from "../lib/lanes";
+import { GIB, job, NOW } from "./fixtures";
 import { cloudJobView } from "./fixtures/cloud";
 
 const T0 = NOW - 6 * 3600;
 const T1 = NOW + 3600;
+
+it("leaves a RAM-blocked CPU job off the timeline and projects a smaller job into the free slot", () => {
+  const queued: CpuJobRow = {
+    id: 2, name: null, run: null, project: null, question: null, state: "queued", slot: null,
+    position: 1, limit: 2, threads: 1, queued_at: NOW - 10, started_at: null, ended_at: null,
+    est_runtime: 60, est_kind: "estimate", cpu_pct: null, mem_request: 4 * GIB,
+  };
+  const jobs = cpuJobs({
+    gpu_dashboard: false, capacity: { max_jobs: 2, threads_per_job: 1 }, host: null,
+    memory_bytes: 8 * GIB, memory_reserved: 6 * GIB,
+    jobs: [
+      { ...queued, id: 1, state: "running", position: null, slot: 0, started_at: NOW - 10, mem_request: 6 * GIB },
+      { ...queued, blocked: "RAM needed 4 GiB, 2 GiB available" },
+      { ...queued, id: 3, position: 2, mem_request: 2 * GIB },
+    ],
+  }, NOW);
+  expect(jobs[1]).toMatchObject({ mem_request: 4 * GIB, cpu: { starts: null, slot: null }, projected: [] });
+  expect(cpuLane(jobs, 2, NOW, T0, T1, "CPU")?.bars.map((b) => [b.id, b.kind])).toEqual([
+    [-1, "run"], [-3, "plan"],
+  ]);
+});
 
 describe("cloudLanes", () => {
   it("groups attempts into one lane per account, named and sorted", () => {

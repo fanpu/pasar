@@ -8,7 +8,7 @@ have independent limits, so use the same directory for commands that share a CPU
 
 ```sh
 pasar cpu setup
-pasar cpu run --name build -- python build.py --verbose
+pasar cpu run --name build --mem 2G -- python build.py --verbose
 pasar cpu status --json
 ```
 
@@ -72,6 +72,23 @@ and leave existing commands running.
 The launcher passes the thread cap to OpenMP, MKL, OpenBLAS, BLIS, Apple Accelerate and NumExpr
 through their environment variables, preserving smaller positive integer settings.
 
+## Reserving RAM
+
+Set a pool budget with `pasar cpu setup --update --limit 8 --threads 1 --memory 18G`.
+Choose a budget that leaves enough RAM for the system and other applications.
+This example allows eight concurrent jobs when their combined requests fit in 18 GiB.
+
+With a budget, every new job must estimate peak RAM for the command and its children.
+Use `--mem 2G` or `--mem 512M` with either `pasar cpu run` or `pasar submit --cpu`.
+The queue rejects missing, nonpositive and over-budget requests. A smaller job can
+start while an earlier job waits for RAM. Releasing a slot releases its reservation.
+
+Pasar saves the budget and existing ticket tokens in `memory.json` beside `capacity.json`.
+Existing tickets can still run without estimates. While any such job runs, Pasar
+counts the full budget as reserved. Upgrade all launchers before enabling the budget
+because an older launcher can ignore reservations. Pools without a budget still
+accept jobs without estimates.
+
 ## What is enforced
 
 - The number of leases is enforced by `flock` on the slot files. A command started through the
@@ -80,8 +97,8 @@ through their environment variables, preserving smaller positive integer setting
   `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `BLIS_NUM_THREADS`, `VECLIB_MAXIMUM_THREADS`,
   `NUMEXPR_NUM_THREADS` and `NUMEXPR_MAX_THREADS`, which those libraries honour by convention. A
   command can start more threads or processes.
-- No CPU affinity, cgroup, or memory limit is applied on macOS or Linux. A lease covers a command,
-  not particular CPU cores or an amount of memory.
+- Pasar checks RAM estimates at admission. It does not enforce actual memory usage,
+  set CPU affinity or create a cgroup. Underestimates can cause memory pressure.
 
 ## Admission and inspection
 

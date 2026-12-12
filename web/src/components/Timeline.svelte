@@ -4,7 +4,7 @@
   import { money } from "../lib/cloud";
   import { jobColor, mutedJobColor } from "../lib/colors";
   import { cloudLanes, cpuLane, type Lane, type LaneBar } from "../lib/lanes";
-  import { jobLabel } from "../lib/cpujobs";
+  import { cpuRamRequest, jobLabel } from "../lib/cpujobs";
   import { jobKey } from "../lib/cluster";
   import { mascot } from "../lib/mascot.svelte";
   import {
@@ -605,6 +605,7 @@
   <div class="tip" style="left: {ctip.x}px; top: {ctip.y}px">
     <b>#{jobLabel(ctip.job.id, ctip.job.machine)} {ctip.job.name}</b><br />
     <span class="dim">CPU slot {c.slot}{ctip.job.submitter ? ` · ${ctip.job.submitter}` : ""}{c.threads !== null ? ` · ${c.threads} thread${c.threads === 1 ? "" : "s"}` : ""}</span><br />
+    {#if c.memory_budgeted}{cpuRamRequest(ctip.job)}<br />{/if}
     {cloudState(ctip.job, ctip.bar)} · <span class="dim">{attemptLabel(ctip.job, ctip.bar)}</span>
   </div>
 {:else if ctip}

@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from pasar.admission import allocation_lock
+from pasar.units import fmt_gib
 
 MAX_SLOTS = 64
 WAITER_IDLE_S = 15
@@ -62,6 +63,71 @@ def read_capacity(directory: Path) -> Capacity | None:
         return None
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from exc
+
+
+def memory_budget(directory: Path) -> int | None:
+    """Return the optional shared CPU reservation budget in bytes.
+
+    Older clients require exactly two keys in capacity.json. Keep that file readable
+    during a rolling upgrade, including for processes already waiting for a slot.
+    """
+    return _memory_policy(directory)[0]
+
+
+def _memory_policy(directory: Path) -> tuple[int | None, list[str]]:
+    path = directory / "memory.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, []
+    if not isinstance(value, dict) or not _valid_size(value.get("memory_bytes")):
+        raise ValueError(f"{path}: expected a positive integer memory_bytes")
+    legacy = value.get("grandfathered", [])
+    if not isinstance(legacy, list) or not all(isinstance(token, str) for token in legacy):
+        raise ValueError(f"{path}: expected a list of grandfathered ticket tokens")
+    return value["memory_bytes"], legacy
+
+
+def _valid_size(value) -> bool:
+    return type(value) is int and 0 < value < 2**63
+
+
+def _validate_request(budget: int | None, request: int | None) -> None:
+    if request is None:
+        if budget is not None:
+            raise ValueError("this CPU pool requires an estimated peak RAM request, e.g. --mem 2G")
+    elif not _valid_size(request):
+        raise ValueError("--mem must be a positive number of bytes below 2^63")
+    elif budget is not None and request > budget:
+        raise ValueError(f"--mem exceeds this CPU pool's RAM budget of {fmt_gib(budget)}")
+
+
+def validate_memory(directory: Path, mem_request: int | None) -> None:
+    """Reject an impossible reservation before recording or queueing a job."""
+    _validate_request(memory_budget(directory), mem_request)
+
+
+def reserved_memory(holders: list[dict], budget: int | None) -> int:
+    # A pre-upgrade worker has no reliable estimate. Wait for its release before
+    # admitting estimated jobs, without assigning it a fictional size.
+    reserved = 0
+    for row in holders:
+        if _valid_size(row.get("mem_request")):
+            reserved += row["mem_request"]
+        elif budget is not None:
+            return budget
+    return reserved
+
+
+def memory_blocker(label: dict, budget: int | None, reserved: int) -> str | None:
+    if budget is None:
+        return None
+    request = label.get("mem_request")
+    if not _valid_size(request):
+        return "RAM unknown for an earlier job" if reserved else None
+    if request > budget - reserved:
+        return f"RAM needed {fmt_gib(request)}, {fmt_gib(max(0, budget - reserved))} available"
+    return None
 
 
 def thread_environment(threads: int, environment: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -139,6 +205,12 @@ def try_acquire(
         capacity = read_capacity(directory)
         if capacity is not None:
             limit = min(limit, capacity.max_jobs)
+        budget, legacy = _memory_policy(directory)
+        request = label.get("mem_request")
+        # Only tickets already present at setup can omit the new estimate.
+        if not (request is None and legacy and waiter_path is not None
+                and waiter_path.name.count("-") >= 2 and ticket_token(waiter_path.name) in legacy):
+            _validate_request(budget, request)
         slots = max((index + 1 for index, _ in _slot_paths(directory)), default=0)
         free = []
         locked = []
@@ -153,8 +225,17 @@ def try_acquire(
                     free.append((index, fd, path))
             if len(locked) >= limit or not free:
                 return None
+            holders = []
+            if first_eligible is None or budget is not None:
+                for path in locked:
+                    with path.open("rb") as stream:
+                        holders.append(_read_label(stream))
+            reserved = reserved_memory(holders, budget)
+            # A client-provided selector can change ordering, never the RAM ceiling.
+            if memory_blocker(label, budget, reserved):
+                return None
             selected = (first_eligible(len(locked)) if first_eligible is not None
-                        else _first_eligible(directory, locked))
+                        else _first_eligible(directory, holders, budget, reserved))
             if selected != waiter_path:
                 return None
             slot = Slot(*free.pop(0))
@@ -280,14 +361,11 @@ def project_blocker(ticket: dict, occupied: Counter[str]) -> str | None:
     return None
 
 
-def _first_eligible(directory: Path, locked: list[Path]) -> Path | None:
-    holders = []
-    for path in locked:
-        with path.open("rb") as stream:
-            holders.append(_read_label(stream))
+def _first_eligible(directory: Path, holders: list[dict], budget: int | None, reserved: int) -> Path | None:
     occupied = project_occupancy(holders)
     for path, maximum, label in _waiting(directory, cleanup=True):
-        if len(holders) < maximum and project_blocker(label, occupied) is None:
+        if (len(holders) < maximum and project_blocker(label, occupied) is None
+                and memory_blocker(label, budget, reserved) is None):
             return path
     return None
 
@@ -320,7 +398,8 @@ def _scan(directory: Path, *, cleanup: bool) -> Iterator[tuple[Path, int, dict]]
 def status(directory: Path) -> dict:
     """Return currently held leases and live tickets in admission order."""
     capacity = read_capacity(directory)
-    snapshot = {"capacity": asdict(capacity) if capacity else None, "holders": [], "waiters": []}
+    snapshot = {"capacity": asdict(capacity) if capacity else None, "holders": [], "waiters": [],
+                "memory_bytes": memory_budget(directory), "memory_reserved": 0}
     try:
         lock = (directory / "allocate.lock").open("rb")
     except FileNotFoundError:
@@ -339,7 +418,8 @@ def status(directory: Path) -> dict:
             {**label, "ticket": path.name, "limit": limit, "bid": _bid(bids, path, label)}
             for path, limit, label in _waiting(directory)
         ]
-    return {**snapshot, "holders": holders, "waiters": waiters}
+    return {**snapshot, "holders": holders, "waiters": waiters,
+            "memory_reserved": reserved_memory(holders, snapshot["memory_bytes"])}
 
 
 def _setting(value: int | None, ceiling: int | None, flag: str) -> int:
@@ -356,7 +436,7 @@ def _setting(value: int | None, ceiling: int | None, flag: str) -> int:
 
 def run(
     directory: Path, limit: int | None, name: str, command: list[str], *, threads: int | None = None,
-    est_runtime: int | None = None,
+    est_runtime: int | None = None, mem_request: int | None = None,
 ) -> None:
     """Wait for a CPU lease and replace this process with the foreground command."""
     capacity = read_capacity(directory)
@@ -364,6 +444,9 @@ def run(
     expected = _setting(threads, capacity.threads_per_job if capacity else None, "--threads")
     label = {"client": "pasar", "name": name, "project": "Pasar", "run": name, "pid": os.getpid(),
              "threads": expected, "limit": limit}
+    validate_memory(directory, mem_request)
+    if mem_request is not None:
+        label["mem_request"] = mem_request
     if est_runtime is not None:
         label["est_runtime"] = est_runtime
     ticket = _Ticket(directory, limit, {**label, "root": str(directory.resolve())})

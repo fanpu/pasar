@@ -299,3 +299,51 @@ def test_bids_order_waiters_but_never_lift_a_limit(tmp_path, capsys):
         lease = _try(tmp_path, 2, waiter_path=d.path)
         assert lease is not None
         stack.callback(lease.release)
+
+
+def test_configured_ram_requires_estimates_and_checks_both_limits(tmp_path):
+    gib = 1 << 30
+    pool = ["--directory", str(tmp_path)]
+    assert main(["cpu", "setup", *pool, "--memory", "18G", "--limit", "8", "--threads", "1"]) == 0
+    assert cpu.read_capacity(tmp_path) == cpu.Capacity(8, 1)
+    for size in ([], ["--mem", "0"], ["--mem", "19G"]):
+        assert main(["cpu", "run", *pool, *size, "--", "true"]) == 64
+    assert not cpu.status(tmp_path)["waiters"]
+    with pytest.raises(ValueError, match="--mem"):
+        _try(tmp_path)
+
+    def acquire(size):
+        return cpu.try_acquire(tmp_path, 10, {"mem_request": size * gib},
+                               waiter_path=None, first_eligible=lambda held: None)
+
+    with ExitStack() as stack:
+        for _ in range(8):
+            slot = acquire(2)
+            assert slot is not None
+            stack.callback(slot.release)
+        assert cpu.status(tmp_path)["memory_reserved"] == 16 * gib
+        assert acquire(1) is None
+        slot.release()
+        assert acquire(5) is None
+        last = acquire(4)
+        assert last is not None
+        stack.callback(last.release)
+        assert cpu.status(tmp_path)["memory_reserved"] == 18 * gib
+    assert cpu.status(tmp_path)["memory_reserved"] == 0
+
+
+def test_only_preexisting_tickets_may_omit_ram(tmp_path):
+    with ExitStack() as stack:
+        old = cpu._Ticket(tmp_path, 2, {"name": "old"})
+        stack.callback(old.release)
+        assert main(["cpu", "setup", "--directory", str(tmp_path), "--memory", "2G"]) == 0
+        new = cpu._Ticket(tmp_path, 2, {"name": "new"})
+        stack.callback(new.release)
+        with pytest.raises(ValueError, match="--mem"):
+            _try(tmp_path, waiter_path=new.path)
+        slot = _try(tmp_path, waiter_path=old.path, on_acquired=old.release)
+        assert slot is not None
+        stack.callback(slot.release)
+        assert cpu.status(tmp_path)["memory_reserved"] == 2 << 30
+        assert cpu.try_acquire(tmp_path, 2, {"mem_request": 1}, waiter_path=None,
+                               first_eligible=lambda held: None) is None
