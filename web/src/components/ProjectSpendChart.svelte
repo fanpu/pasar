@@ -7,7 +7,7 @@
     projects: ProjectSpend[]; month: string; metered: number | null; partial: boolean;
   } = $props();
 
-  let cumulative = $state(false);
+  let cumulative = $state(true);
   let selected = $state("");
   let inspected = $state<number | null>(null);
   let expanded = $state(false);
