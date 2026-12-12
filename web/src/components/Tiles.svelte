@@ -1,12 +1,12 @@
 <script lang="ts">
   import { gib } from "../lib/format";
-  import { jobColor } from "../lib/colors";
+  import { JOB_COLORS, jobColor } from "../lib/colors";
   import { jobLabel } from "../lib/cpujobs";
   import PoolBar from "./PoolBar.svelte";
   import StatTile from "./StatTile.svelte";
   import TileGrid from "./TileGrid.svelte";
   import Sparkline from "./Sparkline.svelte";
-  import type { CpuSnapshot, GpuSeries, JobView, StatusView } from "../lib/types";
+  import type { CpuSnapshot, GpuSeries, JobView, ModalQueueSnapshot, StatusView } from "../lib/types";
 
   interface Props {
     // null on a host with no GPU scheduler.
@@ -16,8 +16,9 @@
     cpu?: CpuSnapshot | null;
     // Host CPU busy %, sampled by the dashboard while it's open.
     cpuHistory?: [number, number][];
+    modal?: ModalQueueSnapshot | null;
   }
-  let { status, jobs, gpu, cpu = null, cpuHistory = [] }: Props = $props();
+  let { status, jobs, gpu, cpu = null, cpuHistory = [], modal = null }: Props = $props();
 
   // Stopping jobs are still holding their memory until they actually exit, so they belong in the
   // pool bar too — otherwise it under-counts what's reserved right as a preemption is in flight.
@@ -69,6 +70,14 @@
     return `${host.cpus} CPUs · ${gib(host.memory_bytes)} GiB${keep}${per}`;
   });
   const hostCpu = $derived(host?.cpu_pct ?? null);
+
+  // Each account has its own cap, so the bar's width is the sum of the caps.
+  const modalCap = $derived(modal?.accounts.reduce((n, a) => n + a.limit, 0) ?? 0);
+  const modalRunning = $derived(modal?.accounts.reduce((n, a) => n + a.holders.length, 0) ?? 0);
+  const modalQueued = $derived(modal?.accounts.reduce((n, a) => n + a.waiters.length, 0) ?? 0);
+  const modalSegments = $derived((modal?.accounts ?? []).flatMap((a, i) => a.holders.length
+    ? [{ label: `${a.name} ${a.holders.length}/${a.limit}`, color: JOB_COLORS[i % JOB_COLORS.length], percent: pct(a.holders.length, modalCap) }]
+    : []));
 </script>
 
 {#if status !== null}
@@ -99,7 +108,13 @@
   <StatTile label="CPU use" aside="whole host" faintAside value={hostCpu === null ? "–" : Math.round(hostCpu)} unit={hostCpu === null ? undefined : "% busy"}>
     {#if cpuHistory.length > 1}<Sparkline points={cpuHistory} color="#3b8fd9" />{/if}
   </StatTile>
-  {#if status === null}
+  {#if status === null && modal && modal.accounts.length}
+    <StatTile label="Modal GPUs" aside={`${modalQueued} queued`}
+      value={modalRunning} unit={`\u00a0running · account caps total ${modalCap}`}>
+      <PoolBar segments={modalSegments} />
+      <div class="small faint">{modal.accounts.length} accounts · a launcher may also cap jobs across all of them</div>
+    </StatTile>
+  {:else if status === null}
     <StatTile label="GPU" aside="none on this host" faintAside value="–" />
   {/if}
 </TileGrid>

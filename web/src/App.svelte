@@ -384,7 +384,7 @@
   {:else}
   {#if live.snapshot || !gpuHost}
     <Tiles status={live.snapshot?.status ?? null} jobs={[...(live.snapshot?.jobs ?? []), ...cpuList]} gpu={live.gpu}
-      cpu={cpu.snapshot} {cpuHistory} />
+      cpu={cpu.snapshot} {cpuHistory} modal={modal.snapshot} />
   {/if}
   {#if live.snapshot?.cloud}
     <CloudCard
