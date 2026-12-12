@@ -2,7 +2,8 @@
 // in view, and one for the CPU pool with a row per slot. Neither holds GPU memory, so they stay
 // off the memory chart (see Timeline.svelte) and are drawn here instead.
 import { jobKey } from "./cluster";
-import type { EndKind, JobView } from "./types";
+import { JOB_COLORS } from "./colors";
+import type { EndKind, JobView, ModalQueueSnapshot, ModalQueueJob } from "./types";
 
 function keyOf(job: JobView): { key?: string } {
   return job.machine ? { key: jobKey(job) } : {};
@@ -30,11 +31,16 @@ export interface LaneBar {
   row: number;
   /** How the attempt ended (`spans[i][2]`); `null` while it runs. */
   endKind: EndKind | null;
+  /** Set only in a Modal account's lane, whose bars are queue holders rather than dashboard jobs. */
+  modal?: ModalQueueJob;
 }
 
 export interface Lane {
-  kind: "cloud" | "cpu";
+  kind: "cloud" | "cpu" | "modal";
   target: string;
+  /** Modal lanes only: the account's colour (as on the Modal tile) and its queue in words. */
+  color?: string;
+  summary?: string;
   rows: number;
   bars: LaneBar[];
 }
@@ -98,6 +104,24 @@ export function cpuLane(jobs: JobView[], slots: number, now: number, t0: number,
     rows = Math.max(rows, row + 1);
   }
   return bars.length ? { kind: "cpu", target, rows, bars } : null;
+}
+
+/** One lane per Modal account with a job running, each holder drawn from when it took its slot
+ * up to now. The account queues record no past holders or run estimates, so nothing finished or
+ * projected is drawn. */
+export function modalLanes(snap: ModalQueueSnapshot | null | undefined, now: number, t0: number, t1: number): Lane[] {
+  return (snap?.accounts ?? []).flatMap((a, i) => {
+    const bars: LaneBar[] = a.holders.flatMap((h, j) => {
+      const start = h.since ?? now;
+      if (now <= t0 || start >= t1) return [];
+      return [{ id: j, key: `modal:${a.name}:${h.machine ?? ""}:${j}`, attempt: 1, kind: "run" as const, start, end: Math.max(start, now),
+                until: null, row: 0, endKind: null, modal: h }];
+    });
+    if (!bars.length) return [];
+    const { placed, rows } = pack(bars);
+    return [{ kind: "modal" as const, target: `Modal · ${a.name}`, rows, bars: placed, color: JOB_COLORS[i % JOB_COLORS.length],
+              summary: `${a.holders.length}/${a.limit} running${a.waiters.length ? ` · ${a.waiters.length} queued` : ""}` }];
+  });
 }
 
 /** Puts each bar on the lowest row where it overlaps nothing already there (a running attempt

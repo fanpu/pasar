@@ -406,6 +406,7 @@
       pool={live.snapshot?.status.pool ?? 0}
       {now}
       cpuSlots={cpu.snapshot?.capacity?.max_jobs ?? 0}
+      modal={cluster ? modalMerged : modal.snapshot}
       gpuChart={live.snapshot !== null}
       onopen={openJob}
       dim={filterActive || cluster ? (j) => !!j.stale || (filterActive && !matches(j, filter)) : undefined}

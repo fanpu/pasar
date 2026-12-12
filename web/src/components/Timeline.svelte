@@ -3,7 +3,7 @@
   import { GIB, fmtGib } from "../lib/format";
   import { money } from "../lib/cloud";
   import { jobColor, mutedJobColor } from "../lib/colors";
-  import { cloudLanes, cpuLane, type Lane, type LaneBar } from "../lib/lanes";
+  import { cloudLanes, cpuLane, modalLanes, type Lane, type LaneBar } from "../lib/lanes";
   import { jobLabel } from "../lib/cpujobs";
   import { jobKey } from "../lib/cluster";
   import { mascot } from "../lib/mascot.svelte";
@@ -11,7 +11,7 @@
     clampWindow, keyStep, layout, liveWindow, LIVE_HISTORY, tickLabel, tickStep, timeTicks, when,
     WINDOW_AFTER, WINDOW_BEFORE, zoomAround, type BlockKind, type Window,
   } from "../lib/timeline";
-  import type { JobView } from "../lib/types";
+  import type { JobView, ModalQueueSnapshot } from "../lib/types";
 
   interface Props {
     jobs: JobView[];
@@ -30,8 +30,10 @@
     // each GPU machine gets its own memory chart and each machine its own CPU lane. Jobs then
     // carry their `machine`. `pool` is null on a machine without a GPU.
     machines?: { name: string; self: boolean; pool: number | null; cpuSlots: number }[];
+    // Modal account queues: each account with a job running gets a lane of its holders.
+    modal?: ModalQueueSnapshot | null;
   }
-  let { jobs, pool, now, onopen, dim, cpuSlots = 0, gpuChart = true, machines }: Props = $props();
+  let { jobs, pool, now, onopen, dim, cpuSlots = 0, gpuChart = true, machines, modal = null }: Props = $props();
 
   const hosts = $derived<{ name: string | null; self: boolean; pool: number | null; cpuSlots: number }[]>(
     machines ?? [{ name: null, self: true, pool: gpuChart ? pool : null, cpuSlots }],
@@ -308,7 +310,7 @@
       const lane = cpuLane(mine, h.cpuSlots, now, t0, t1, h.name ? `${h.name} · CPU` : "CPU");
       return lane ? [lane] : [];
     });
-    return [...cpu, ...cloudLanes(cloudShown, now, t0, t1)];
+    return [...cpu, ...cloudLanes(cloudShown, now, t0, t1), ...modalLanes(modal, now, t0, t1)];
   });
 
   // Each lane: a header line naming the account, then one row per attempt running at once.
@@ -504,7 +506,7 @@
       {#each laneBoxes as { lane, top, bottom }, li (`${lane.kind}:${lane.target}`)}
         <g class="lane" data-lane={lane.target}>
           <path d={lane.kind === "cpu" ? CPU_PATH : CLOUD_PATH} transform="translate({L + 1} {top + 2}) scale(0.54)" class="laneic" class:cpu={lane.kind === "cpu"} />
-          <text x={L + 17} y={top + 12} class="lanename">{lane.kind === "cpu" ? `${lane.target} · ${lane.rows} slot${lane.rows === 1 ? "" : "s"}` : lane.target}</text>
+          <text x={L + 17} y={top + 12} class="lanename">{lane.kind === "cpu" ? `${lane.target} · ${lane.rows} slot${lane.rows === 1 ? "" : "s"}` : lane.target}{#if lane.summary}<tspan class="lanesum">{"\u00a0· "}{lane.summary}</tspan>{/if}</text>
           {#if lane.kind === "cpu"}
             {#each Array.from({ length: lane.rows }, (_, i) => i) as i (i)}
               <text x={L - 6} y={rowY(top, i) + 14} text-anchor="end" class="axislabel">s{i}</text>
@@ -516,7 +518,23 @@
           {/each}
           {#each lane.bars as bar, bi (`${bar.key ?? bar.id}:${bar.attempt}`)}
             {@const job = laneJobs.get(bar.key ?? String(bar.id))}
-            {#if job}
+            {#if bar.modal}
+              {@const m = bar.modal}
+              {@const X = x(bar.start) + 1}
+              {@const Y = rowY(top, bar.row)}
+              {@const w = Math.max(1.5, x(bar.end) - x(bar.start) - 2)}
+              {@const c = lane.color ?? "#3b8fd9"}
+              {@const clipId = `tl-mclip-${uid}-${li}-${bi}`}
+              <g class="mblk">
+                <title>{[m.name, m.run && m.run !== m.name ? m.run : null, m.project, m.source].filter(Boolean).join(" · ")}{"\n"}{m.since === null ? "running" : `running since ${when(m.since, now)}`}</title>
+                <rect x={X} y={Y} width={w} height={ROW_H} rx={Math.min(7, w / 3)} fill="{c}2e" stroke={c} stroke-width="1.5" />
+                <rect x={X} y={Y} width={Math.min(4, w)} height={ROW_H} rx="2" fill={c} />
+                {#if w > 40}
+                  <clipPath id={clipId}><rect x={X} y={Y} width={w - 5} height={ROW_H} /></clipPath>
+                  <text clip-path="url(#{clipId})" x={X + 9} y={Y + 14} class="lanelabel">{m.name}</text>
+                {/if}
+              </g>
+            {:else if job}
               {@const X = x(bar.start) + 1}
               {@const Y = rowY(top, bar.row)}
               {@const w = Math.max(1.5, x(bar.end) - x(bar.start) - 2)}
@@ -625,6 +643,7 @@
   .laneic { fill: var(--cloud-ic); }
   .laneic.cpu { fill: var(--ink-3); }
   .lanename { font-size: 11.5px; font-weight: 900; fill: var(--ink-2); }
+  .lanesum { font-weight: 700; fill: var(--ink-3); }
   .lanetrack { fill: #fdf7fa; stroke: var(--line); stroke-width: 1; }
   .lanehour { stroke: #f4eaef; }
   .lanelabel { font-size: 11.5px; font-weight: 800; fill: var(--ink); }
