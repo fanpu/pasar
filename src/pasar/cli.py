@@ -161,9 +161,21 @@ def _state(job: dict) -> str:
     return job["state"]
 
 
+def _cpu_when(job: dict) -> str:
+    if job["state"] == "running" and job.get("started_at"):
+        return fmt_duration(time.time() - job["started_at"])
+    ended = job.get("ended_at")
+    return "ended " + time.strftime("%H:%M", time.localtime(ended)) if ended else ""
+
+
 def print_table(jobs: list[dict]) -> None:
     rows = [("ID", "NAME", "STATE", "BID", "MEMORY", "TIME", "BY")]
     for j in jobs:
+        if j.get("cpu"):  # a CPU job this machine sent to a peer (see peer_jobs)
+            mem = f"{fmt_gib(j['mem_request'])} RAM" if j.get("mem_request") else "CPU"
+            rows.append((str(j["id"]), j["name"] or "", j["state"], str(j.get("bid") or 1000),
+                         mem, _cpu_when(j), f"@{j['origin']}"))
+            continue
         rows.append((str(j["id"]), j["name"], _state(j), str(j["bid"]), _mem(j), _when(j),
                      j["submitter"]))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
@@ -449,8 +461,8 @@ def build_parser() -> Parser:
     for name, help_ in (("show", "show one job"), ("cancel", "cancel a job")):
         add(name, help_).add_argument("id", type=int)
 
-    lg = add("logs", "print a job's output")
-    lg.add_argument("id", type=int)
+    lg = add("logs", "print a job's output (MACHINE·ID for a job sent to another machine)")
+    lg.add_argument("id")
     lg.add_argument("-f", "--follow", action="store_true")
 
     b = add("bid", "change a job's bid")
@@ -467,8 +479,9 @@ def build_parser() -> Parser:
     r.add_argument("--retries", type=int)
     r.add_argument("--preempt", action="store_true", help="may stop running jobs with a lower bid to start now (never carried over)")
 
-    w = add("wait", "wait for a job to finish; exit code reflects the outcome")
-    w.add_argument("id", type=int)
+    w = add("wait", "wait for a job to finish; exit code reflects the outcome "
+                    "(MACHINE·ID for a job sent to another machine)")
+    w.add_argument("id")
     w.add_argument("--timeout", type=float, default=None, help="seconds")
     w.add_argument("--interval", type=float, default=2.0, help=argparse.SUPPRESS)
 
@@ -566,7 +579,7 @@ def run(args, client: httpx.Client) -> int:
         params = {"all": args.all}
         if args.state:
             params["state"] = args.state
-        jobs = call(client, "GET", "/api/jobs", params=params)
+        jobs = call(client, "GET", "/api/jobs", params=params) + peer_jobs(client, args)
         out(jobs) if out else print_table(jobs)
     elif args.cmd == "show":
         job = call(client, "GET", f"/api/jobs/{args.id}")
@@ -603,12 +616,16 @@ def run(args, client: httpx.Client) -> int:
             if result.get("note"):
                 print(result["note"])
     elif args.cmd == "logs":
+        machine, kind, number = parse_id(args.id)
+        path = job_path(machine, kind, number) + "/logs"
+        if kind:
+            return cpu_logs(client, machine, number, path, args.follow, out)
         if args.follow:
             try:
                 # The server sends a comment every ~15 s of quiet (see KEEPALIVE_INTERVAL), so
                 # this stream can safely wait past the client's normal read timeout; only the
                 # initial connect still needs to time out promptly.
-                with client.stream("GET", f"/api/jobs/{args.id}/logs", params={"follow": True},
+                with client.stream("GET", path, params={"follow": True},
                                    timeout=httpx.Timeout(30, read=None)) as r:
                     if r.status_code >= 400:
                         r.read()
@@ -622,17 +639,29 @@ def run(args, client: httpx.Client) -> int:
             except httpx.TransportError as e:
                 raise ConnectionError(f"cannot reach pasard at {client.base_url}: {e}") from e
         else:
-            r = call(client, "GET", f"/api/jobs/{args.id}/logs")
+            r = call(client, "GET", path)
             out(r) if out else sys.stdout.write(r["text"])
     elif args.cmd == "wait":
+        machine, kind, number = parse_id(args.id)
+        label = f"#{number}" if machine is None else args.id
         deadline = None if args.timeout is None else time.monotonic() + args.timeout
         while True:
-            job = call(client, "GET", f"/api/jobs/{args.id}")
-            if job["state"] in ("completed", "failed", "cancelled"):
-                out(job) if out else print(f"#{job['id']} {_state(job)} {job['summary']}".rstrip())
-                return wait_code(job)
+            if kind:
+                job = cpu_job(client, machine, number)
+                done = job["state"] == "ended"
+            else:
+                job = call(client, "GET", job_path(machine, kind, number))
+                done = job["state"] in ("completed", "failed", "cancelled")
+            if done:
+                if out:
+                    out(job)
+                elif kind:  # CPU jobs keep no exit status
+                    print(f"{label} ended")
+                else:
+                    print(f"{label} {_state(job)} {job['summary']}".rstrip())
+                return 0 if kind else wait_code(job)
             if deadline is not None and time.monotonic() >= deadline:
-                out(job) if out else print(f"#{job['id']} still {job['state']}")
+                out(job) if out else print(f"{label} still {job['state']}")
                 return WAIT_TIMEOUT
             time.sleep(args.interval)
     elif args.cmd == "status":
@@ -746,18 +775,88 @@ def submit_remote(client: httpx.Client, args, machine: str, origin: str, command
     return 0
 
 
-def pull_remote(client: httpx.Client, args, out) -> int:
-    """`pasar pull MACHINE·ID`: fetch a finished job's work directory from the machine it ran
-    on, unpack it, and delete it there unless --keep."""
-    machine, sep, job = args.id.replace(":", "·").partition("·")
+def parse_id(text: str) -> tuple[str | None, str, int]:
+    """A job id: `12` here, or `spark·12` / `spark·c3` (CPU) on another machine, with `:`
+    accepted for `·`. Returns (machine or None, "cpu/" or "", number)."""
+    if text.isdigit():
+        return None, "", int(text)
+    machine, sep, job = text.replace(":", "·").partition("·")
     kind = "cpu/" if job.startswith("c") else ""
     number = job[1:] if kind else job
     if not sep or not machine or not number.isdigit():
-        raise ApiError(f"expected a job id like 12, spark·12 or spark·c3, got {args.id!r}")
+        raise ApiError(f"expected a job id like 12, spark·12 or spark·c3, got {text!r}")
+    return machine, kind, int(number)
+
+
+def job_path(machine: str | None, kind: str, number: int) -> str:
+    """The API path of a job, through this machine's pasard when it ran elsewhere."""
+    return f"/api/{kind}jobs/{number}" if machine is None else \
+        f"/api/machines/{machine}/{kind}jobs/{number}"
+
+
+def cpu_job(client: httpx.Client, machine: str | None, number: int) -> dict:
+    path = "/api/cpu" if machine is None else f"/api/machines/{machine}/cpu"
+    for job in call(client, "GET", path)["jobs"]:
+        if job["id"] == number:
+            return job
+    raise ApiError(f"no CPU job {number}" + (f" on {machine}" if machine else ""))
+
+
+def cpu_logs(client: httpx.Client, machine: str | None, number: int, path: str, follow: bool,
+             out) -> int:
+    """A CPU job's output. Its endpoint cannot stream, so -f polls until the job has ended."""
+    r = call(client, "GET", path)
+    if out and not follow:
+        out(r)
+        return 0
+    sys.stdout.write(r["text"])
+    sys.stdout.flush()
+    while follow:
+        ended = cpu_job(client, machine, number)["state"] == "ended"
+        r = call(client, "GET", path, params={"offset": r["offset"]})
+        sys.stdout.write(r["text"])
+        sys.stdout.flush()
+        if ended:
+            break
+        time.sleep(1)
+    return 0
+
+
+def peer_jobs(client: httpx.Client, args) -> list[dict]:
+    """Jobs this machine sent to its peers, with ids like `spark·12` and `spark·c3`. A peer
+    that cannot be read is named on stderr and skipped."""
+    try:
+        cluster = call(client, "GET", "/api/cluster")
+    except ApiError:
+        return []  # a pasard without cluster support
+    me, jobs = cluster["self"], []
+    for m in cluster["machines"]:
+        if m["self"]:
+            continue
+        name = m["name"]
+        try:
+            if m.get("snapshot"):  # it has a GPU queue
+                params = {"all": args.all, **({"state": args.state} if args.state else {})}
+                for j in call(client, "GET", f"/api/machines/{name}/jobs", params=params):
+                    if j["submitter"].endswith(f"@{me}"):
+                        jobs.append({**j, "id": f"{name}·{j['id']}", "machine": name})
+            for j in call(client, "GET", f"/api/machines/{name}/cpu")["jobs"]:
+                if j.get("origin") == me and args.state in (None, j["state"]):
+                    jobs.append({**j, "id": f"{name}·c{j['id']}", "machine": name, "cpu": True})
+        except (ApiError, ConnectionError) as e:
+            print(f"pasar: skipped {name}: {e}", file=sys.stderr)
+    return jobs
+
+
+def pull_remote(client: httpx.Client, args, out) -> int:
+    """`pasar pull MACHINE·ID`: fetch a finished job's work directory from the machine it ran
+    on, unpack it, and delete it there unless --keep."""
+    machine, kind, number = parse_id(args.id)
+    job = ("c" if kind else "") + str(number)
     dest = Path(args.to or Path("pasar-pulls") / f"{machine}-{job}").resolve()
     if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
         raise ApiError(f"{dest} already exists and is not empty")
-    path = f"/api/machines/{machine}/{kind}jobs/{number}/workdir"
+    path = job_path(machine, kind, number) + "/workdir"
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=".pasar-pull-", suffix=".tar") as tmp:
         try:

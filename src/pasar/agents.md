@@ -49,6 +49,8 @@ When pasard is part of a cluster (`[cluster]` in its config), `pasar submit --on
 job and a copy of the repository to another machine, and `--on any` picks one with room.
 Combine it with `--cpu` for CPU work. The job's id names the machine (`spark·12`, `mini·c3`).
 `pasar pull MACHINE·ID` copies its working directory back after it ends.
+`pasar logs [-f]` and `pasar wait` take the same `MACHINE·ID` (or `MACHINE:ID`), and `pasar ls`
+lists the jobs this machine sent to other machines after its own.
 
 Waiting tickets in the CPU queue and in each Modal account's queue are admitted highest bid
 first, then in arrival order. A ticket without a bid counts as 1000. A ticket's client can set

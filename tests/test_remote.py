@@ -107,6 +107,8 @@ def test_gpu_job_goes_to_the_gpu_peer_and_a_cpu_only_peer_refuses_it(mini, daemo
     code, out = pasar(mini, capsys, "pull", "spark·1")
     assert code == EX_API and "has not finished" in out
     daemon.cancel(1)
+    code, out = pasar(mini, capsys, "wait", "spark·1", "--timeout", "10")
+    assert code == 3 and "spark·1 cancelled" in out
     dest = tmp_path / "pulled"
     code, out = pasar(mini, capsys, "pull", "spark·1", "--to", str(dest))
     assert code == 0, out
@@ -132,6 +134,8 @@ def test_cpu_job_runs_on_the_peer_and_cancel_frees_its_slot(mini, repo, capsys, 
     base = f"/api/machines/cpubox/cpu/jobs/{job_id}"
 
     wait_until(lambda: "started" in mini.get(f"{base}/logs").json()["text"])
+    code, out = pasar(mini, capsys, "logs", f"cpubox:c{job_id}")
+    assert code == 0 and "started" in out
     listed = mini.get("/api/machines/cpubox/cpu").json()
     (job,) = [j for j in listed["jobs"] if j["id"] == job_id]
     assert job["name"] == "sleeper" and job["origin"] == "mini" and job["logs"]
@@ -143,6 +147,8 @@ def test_cpu_job_runs_on_the_peer_and_cancel_frees_its_slot(mini, repo, capsys, 
     wait_until(lambda: next(j for j in mini.get("/api/machines/cpubox/cpu").json()["jobs"]
                             if j["id"] == job_id)["state"] == "ended")
     assert cpu.status(cpu.default_directory())["holders"] == []
+    code, out = pasar(mini, capsys, "wait", f"cpubox·c{job_id}", "--timeout", "10")
+    assert code == 0 and f"cpubox·c{job_id} ended" in out
     assert mini.post(f"{base}/cancel").status_code == 409
 
 
