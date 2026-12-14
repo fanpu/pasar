@@ -1,5 +1,6 @@
 """Mascot images: which file to show for each machine state, custom images first."""
 
+import json
 import re
 from pathlib import Path
 
@@ -20,6 +21,43 @@ JOB_STATES = ("running", "starting", "queued", "awaiting", "over", "stopping", "
 _JOB_NAME = re.compile(
     rf"^({'|'.join(JOB_KINDS)})-({'|'.join(JOB_STATES)})(?:-([0-9]{{1,3}}))?\.(png|svg|webp|gif)$"
 )
+_SHEET_NAME = re.compile(r"sheet-[0-9]{1,3}\.(?:png|webp)")
+_SHEET_STATES = set(STATES) | {f"{k}-{s}" for k in JOB_KINDS for s in JOB_STATES}
+
+
+def _sheets(custom_dir: Path) -> tuple[dict[str, list[str]], set[str]]:
+    """Return ordered frame URLs and the sheet files that may be served."""
+    frames: dict[str, list[str]] = {}
+    files: set[str] = set()
+    try:
+        sheets = json.loads((custom_dir / "sheets.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return frames, files
+    if not isinstance(sheets, list):
+        return frames, files
+    for sheet in sheets:
+        if not isinstance(sheet, dict):
+            continue
+        name, states = sheet.get("file"), sheet.get("states")
+        cols, rows = sheet.get("cols"), sheet.get("rows")
+        if not isinstance(name, str) or not _SHEET_NAME.fullmatch(name):
+            continue
+        if not isinstance(states, dict) or not all(type(n) is int and n > 0 for n in (cols, rows)):
+            continue
+        path = custom_dir / name
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+        except OSError:
+            continue
+        for state, indices in states.items():
+            if state not in _SHEET_STATES or not isinstance(indices, list):
+                continue
+            for index in indices:
+                if type(index) is int and 0 <= index < cols * rows:
+                    frames.setdefault(state, []).append(f"/mascot/{name}#grid={cols},{rows},{index}")
+                    files.add(name)
+    return frames, files
 
 
 def _files(d: Path) -> list[str]:
@@ -41,11 +79,14 @@ def _scan(d: Path) -> dict[str, list[str]]:
 
 def manifest(custom_dir: Path) -> dict[str, list[str]]:
     custom = _scan(custom_dir)
+    frames, _ = _sheets(custom_dir)
     builtin = _scan(BUILTIN_DIR)
     out = {}
     for state in STATES:
         if state in custom:
             out[state] = [f"/mascot/{n}" for n in custom[state]]
+        elif state in frames:
+            out[state] = frames[state]
         else:
             out[state] = [f"/mascot/builtin/{n}" for n in builtin.get(state, [])]
     # The peek image is only ever the user's own file — there is no built-in fallback, so unlike
@@ -53,7 +94,7 @@ def manifest(custom_dir: Path) -> dict[str, list[str]]:
     # `peek-2.png`, …) only the first is shown.
     peek = custom.get(PEEK, [])
     out[PEEK] = [f"/mascot/{peek[0]}"] if peek else []
-    out["jobs"] = job_manifest(custom_dir)
+    out["jobs"] = _job_manifest(custom_dir, frames)
     return out
 
 
@@ -74,11 +115,21 @@ def _scan_jobs(d: Path) -> dict[str, dict[str, list[str]]]:
 
 def job_manifest(custom_dir: Path) -> dict[str, dict[str, list[str]]]:
     """Per-job sprites: custom only (there is no built-in art), empty when the user has none."""
+    frames, _ = _sheets(custom_dir)
+    return _job_manifest(custom_dir, frames)
+
+
+def _job_manifest(custom_dir: Path, frames: dict[str, list[str]]) -> dict[str, dict[str, list[str]]]:
     scanned = _scan_jobs(custom_dir / "jobs")
-    return {
+    out = {
         kind: {state: [f"/mascot/jobs/{n}" for n in names] for state, names in states.items()}
         for kind, states in scanned.items()
     }
+    for kind in JOB_KINDS:
+        for state in JOB_STATES:
+            if urls := frames.get(f"{kind}-{state}"):
+                out[kind].setdefault(state, urls)
+    return out
 
 
 def _resolve(d: Path, filename: str) -> Path | None:
@@ -89,6 +140,9 @@ def _resolve(d: Path, filename: str) -> Path | None:
 
 
 def resolve(custom_dir: Path, filename: str) -> Path | None:
+    if _SHEET_NAME.fullmatch(filename):
+        _, files = _sheets(custom_dir)
+        return custom_dir / filename if filename in files else None
     return _resolve(custom_dir, filename)
 
 

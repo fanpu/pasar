@@ -7,6 +7,7 @@
   import type { QueueRow } from "../lib/queuejobs";
   import { QueuePoll } from "../lib/queuepoll.svelte";
   import JobChip from "./JobChip.svelte";
+  import JobSprite from "./JobSprite.svelte";
   import LineChart from "./LineChart.svelte";
   import StatePill from "./StatePill.svelte";
 
@@ -68,6 +69,7 @@
 <button type="button" class="scrim open" tabindex="-1" aria-label="Close" onclick={onclose}></button>
 <div class="drawer open" role="dialog" aria-modal="true" aria-labelledby="queue-heading">
   <div class="dhead">
+    <JobSprite {job} outcome={status === "completed" || status === "failed" ? status : undefined} />
     {#if cpu}<JobChip id={-cpu.id} />{/if}
     <h2 id="queue-heading" tabindex="-1" bind:this={heading}>{name}</h2>
     {#if status === "running" || status === "queued"}

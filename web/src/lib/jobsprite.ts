@@ -3,13 +3,39 @@
 // fetched for it — so `spriteState` below mirrors StatePill's and cloud.ts's own readings of the
 // same job (preempted queued jobs, the cloud phase pill, an awaiting job that's really paused).
 import type { JobSpriteKind, JobSpriteManifest, JobSpriteState, JobView } from "./types";
+import type { QueueRow } from "./queuejobs";
+import { hash } from "./colors";
 
-export function spriteKind(job: JobView): JobSpriteKind {
+export type SpriteJob = JobView | QueueRow;
+
+export function spriteKind(job: SpriteJob): JobSpriteKind {
+  if (!("cloud" in job)) return "account" in job ? "cloud" : "local";
   return job.cloud !== null ? "cloud" : "local";
 }
 
 /** Which sprite state a job is in right now. */
-export function spriteState(job: JobView): JobSpriteState {
+export function spriteState(job: SpriteJob): JobSpriteState {
+  if ("account" in job) {
+    if (job.ended_at == null) return job.position ? "queued" : "running";
+    switch (job.state) {
+      case "succeeded":
+        return "completed";
+      case "crashed":
+      case "timeout":
+        return "failed";
+      case "interrupted":
+        return "cancelled";
+      case "completed":
+      case "failed":
+      case "cancelled":
+        return job.state;
+      default:
+        return "idle";
+    }
+  }
+  // Lease release alone gives no evidence that the command succeeded.
+  if (!("cloud" in job)) return job.state === "ended" ? "idle" : job.state;
+  if (job.cpu && job.state === "completed") return "idle";
   switch (job.state) {
     case "running":
       if (job.cloud !== null && (job.cloud.phase === "pending" || job.cloud.phase === "starting")) {
@@ -51,7 +77,10 @@ const NEIGHBOR: Partial<Record<JobSpriteState, JobSpriteState>> = {
 
 /** The variant a job keeps for as long as it's on screen: deterministic on its id, so it doesn't
  * change pose every time the manifest or the job's own fields happen to re-render it. */
-function pickVariant(urls: string[], jobId: number): string {
+function pickVariant(urls: string[], job: SpriteJob): string {
+  const jobId = "account" in job
+    ? job.pasar_job_id ?? hash([job.machine, job.project, job.run || job.name].join("/"))
+    : "cloud" in job ? job.id : -job.id;
   return urls[((jobId % urls.length) + urls.length) % urls.length];
 }
 
@@ -59,20 +88,19 @@ function pickVariant(urls: string[], jobId: number): string {
  * has supplied no job sprites at all, in which case every row renders exactly as it did before
  * this feature existed. Fallback chain: the exact state, then a plain neighbour (if one applies),
  * then "idle", then nothing. */
-export function spriteUrl(manifest: JobSpriteManifest, job: JobView): string | null {
-  const state = spriteState(job);
+export function spriteUrl(manifest: JobSpriteManifest, job: SpriteJob, state = spriteState(job)): string | null {
   const states = manifest[spriteKind(job)] ?? {};
   const neighbor = NEIGHBOR[state];
   const candidates: JobSpriteState[] = neighbor ? [state, neighbor, "idle"] : [state, "idle"];
   for (const candidate of candidates) {
     const urls = states[candidate];
-    if (urls && urls.length > 0) return pickVariant(urls, job.id);
+    if (urls && urls.length > 0) return pickVariant(urls, job);
   }
   return null;
 }
 
 /** An accessible name for the sprite, since its `alt` is empty (purely decorative next to the
  * job's own name/state text): "cloud job, running", "local job, over" and so on. */
-export function spriteLabel(job: JobView): string {
-  return `${spriteKind(job)} job, ${spriteState(job)}`;
+export function spriteLabel(job: SpriteJob, state = spriteState(job)): string {
+  return `${spriteKind(job)} job, ${state}`;
 }

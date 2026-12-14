@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Sprite from "./Sprite.svelte";
   import type { Mood } from "../lib/mood";
 
   interface Props {
@@ -12,7 +13,7 @@
 
 <header>
   {#key bounceKey}
-    <img class="mascot" src={image} alt="" width="118" height="118" />
+    <span class="avatar"><Sprite class="mascot" src={image} /></span>
   {/key}
   <div class="bubble">{mood.say}<small>{mood.sub}</small></div>
   <div class="spacer"></div>
@@ -23,7 +24,7 @@
 <style>
   header { display: flex; align-items: center; gap: 14px; }
   .brand { font-weight: 900; font-size: 20px; color: var(--accent-ink); letter-spacing: .3px; margin-right: 6px; }
-  .mascot { width: 118px; height: 118px; flex: none; animation: bounce .6s ease; }
+  .avatar { width: 118px; height: 118px; flex: none; animation: bounce .6s ease; }
   @keyframes bounce {
     0% { transform: translateY(0); }
     30% { transform: translateY(-12px); }
@@ -50,7 +51,7 @@
   }
 
   @media (max-width: 760px) {
-    .mascot { width: 84px; height: 84px; }
+    .avatar { width: 84px; height: 84px; }
     .bubble { font-size: 13.5px; padding: 10px 13px; }
     .brand, .submit { display: none; }
   }

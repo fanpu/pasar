@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from pasar import mascot
@@ -112,6 +113,52 @@ def test_manifest_includes_job_sprites(tmp_path, monkeypatch):
     m = mascot.manifest(tmp_path / "custom")
     assert m["jobs"]["local"]["running"] == ["/mascot/jobs/local-running.png"]
     assert m["jobs"]["cloud"] == {}
+
+
+def test_sheet_frames_preserve_order_and_individual_art_wins(tmp_path):
+    touch(tmp_path, "sheet-1.png", "sheet-123.webp", "done.gif")
+    touch(tmp_path / "jobs", "local-running.png")
+    (tmp_path / "sheets.json").write_text(json.dumps([
+        {"file": "sheet-1.png", "cols": 4, "rows": 3,
+         "states": {"idle": [11, 0], "done": [1], "peek": [2], "cloud-running": [4, 5],
+                    "local-running": [3], "local-idle": [6]}},
+        {"file": "sheet-123.webp", "cols": 2, "rows": 1, "states": {"idle": [1]}},
+    ]))
+    m = mascot.manifest(tmp_path)
+    assert m["idle"] == ["/mascot/sheet-1.png#grid=4,3,11", "/mascot/sheet-1.png#grid=4,3,0",
+                         "/mascot/sheet-123.webp#grid=2,1,1"]
+    assert m["done"] == ["/mascot/done.gif"]
+    assert m["peek"] == []
+    assert m["jobs"] == mascot.job_manifest(tmp_path) == {
+        "local": {"running": ["/mascot/jobs/local-running.png"],
+                  "idle": ["/mascot/sheet-1.png#grid=4,3,6"]},
+        "cloud": {"running": ["/mascot/sheet-1.png#grid=4,3,4", "/mascot/sheet-1.png#grid=4,3,5"]},
+    }
+    for name in ("sheet-1.png", "sheet-123.webp"):
+        assert mascot.resolve(tmp_path, name) == tmp_path / name
+
+
+def test_sheets_ignore_invalid_entries_and_serve_only_configured_files(tmp_path):
+    custom = tmp_path / "custom"
+    touch(tmp_path, "sheet-9.png")
+    touch(custom, "sheet-1.png", "sheet-2.png", "sheet-1234.png", "sheet-3.svg")
+    (custom / "sheet-4.png").symlink_to(tmp_path / "sheet-9.png")
+    invalid = ["../sheet-9.png", "sheet-1234.png", "sheet-3.svg", "sheet-4.png", "sheet-5.png"]
+    sheet = {"file": "sheet-1.png", "cols": 2, "rows": 1, "states": {"idle": [0]}}
+    (custom / "sheets.json").write_text(json.dumps([
+        None, {}, dict(sheet, cols=True), dict(sheet, rows=0), dict(sheet, states=[]),
+        *(dict(sheet, file=name) for name in invalid),
+        dict(sheet, states={"idle": [-1, 2, False, "0", 1], "cloud-running": 0, "local-bad": [0]}),
+    ]))
+    m = mascot.manifest(custom)
+    assert m["idle"] == ["/mascot/sheet-1.png#grid=2,1,1"]
+    assert m["jobs"] == {"local": {}, "cloud": {}}
+    for name in [*invalid, "sheet-2.png", "sheets.json"]:
+        assert mascot.resolve(custom, name) is None
+
+    (custom / "sheets.json").write_text("[")
+    assert mascot.manifest(custom)["idle"] == ["/mascot/builtin/idle.png"]
+    assert mascot.resolve(custom, "sheet-1.png") is None
 
 
 def test_builtin_art_complete():

@@ -31,4 +31,26 @@ describe("JobSprite", () => {
     const { container } = render(JobSprite, { job: job({ id: 1, state: "running" }) });
     expect(container.querySelector("img")).toBeNull();
   });
+
+  it("keeps the sheet URL shared while a Modal run moves through the queue and history", async () => {
+    const sheet = "/mascot/sheet-1.png";
+    const frame = (index: number) => [sheet + "#grid=4,3," + index];
+    mascot.manifest = { jobs: { local: {}, cloud: {
+      queued: frame(0), running: frame(6), completed: frame(11), idle: frame(4),
+    } } };
+    const row = { name: "train", project: "demo", account: "a", source: "launcher", since: 100 };
+    const { container, rerender } = render(JobSprite, { job: { ...row, position: 1 } });
+    const image = () => container.querySelector("img")!;
+    expect(image().getAttribute("src")).toBe(sheet);
+    expect(image().style.left).toBe("0%");
+    await rerender({ job: row });
+    expect(image().style.left).toBe("-200%");
+    expect(image().style.top).toBe("-100%");
+    await rerender({ job: { ...row, ended_at: 200 } });
+    expect(image().style.left).toBe("0%");
+    await rerender({ job: { ...row, ended_at: 200, state: "completed" } });
+    expect(image().getAttribute("src")).toBe(sheet);
+    expect(image().style.left).toBe("-300%");
+    expect(image().style.top).toBe("-200%");
+  });
 });

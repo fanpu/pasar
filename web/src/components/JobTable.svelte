@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Sprite from "./Sprite.svelte";
   import { ago, fmtGib, gib, dur, hm, metric, reasonLabel } from "../lib/format";
   import { jobColor } from "../lib/colors";
   import { jobKey } from "../lib/cluster";
@@ -368,7 +369,8 @@
   <div class="card" role="button" tabindex="0" class:sel={selected === jobKey(job)} class:stale={job.stale} onclick={() => open(job)} onkeydown={(e) => onActivate(e, job)}>
     <div class="top">
       <JobSprite {job} />
-      <JobChip id={job.id} tags={job.tags} machine={job.machine} />
+      <!-- The machine already has its own button below the name on narrow screens. -->
+      <JobChip id={job.id} tags={job.tags} machine={job.machine} compact />
       <!-- Name, bid, tags, state and metric all live in this one column so they line up under
            the leading icons no matter how many of them render (chip alone, or chip + sprite),
            rather than the fixed `margin-left` a previous, icon-count-agnostic layout used. -->
@@ -437,7 +439,7 @@
       </div>
     {:else}
       <div class="empty">
-        <img src={mascot.pick("idle")} alt="" width="72" height="72" />
+        <Sprite src={mascot.pick("idle")} size={72} />
         {#if pool > 0}
           <p>No jobs yet. Try  pasar submit --time 10m -- python train.py</p>
         {:else}
@@ -493,6 +495,7 @@
         <div class="history">
           {#each finishedCpu.slice(0, historyLimit) as job (jobKey(job))}
             <button type="button" onclick={() => open(job)}>
+              <JobSprite {job} />
               <JobChip id={job.id} machine={job.machine} />
               <b>{job.name}</b>
               <span class="small dim">{job.submitter}</span>
@@ -511,6 +514,8 @@
 
 <style>
   summary { margin-top: 10px; cursor: pointer; }
+  .card-head b { min-width: 0; overflow-wrap: anywhere; }
+  .card-head .bid { white-space: nowrap; }
   .history { margin-top: 6px; max-height: 340px; overflow: auto; }
   .history button { display: flex; align-items: center; width: 100%; gap: 8px; flex-wrap: wrap;
     padding: 6px; overflow-wrap: anywhere; background: none; border: 0; text-align: left; color: inherit; }
@@ -541,7 +546,6 @@
   .mhead b { color: var(--ink); font-variant-numeric: tabular-nums; }
 
   .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px 0; color: var(--ink-2); font-weight: 700; text-align: center; }
-  .empty img { width: 72px; height: 72px; }
   .empty p { margin: 0; }
 
   .sortsel { display: none; border: 1.5px solid var(--line-2); border-radius: 99px; padding: 5px 12px; font-size: 12px; font-weight: 800; background: var(--card); color: var(--ink); }

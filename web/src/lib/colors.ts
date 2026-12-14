@@ -13,7 +13,7 @@ interface ColorKey {
 
 /** A small, stable string hash (FNV-1a) so the same tag always lands on the same palette slot —
  * pure and stateless, so it's deterministic across reloads and between the server and browser. */
-function hash(s: string): number {
+export function hash(s: string): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);

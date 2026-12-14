@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Sprite from "./Sprite.svelte";
   interface Props {
     message: string | null;
     image: string;
@@ -8,7 +9,7 @@
 
 <div class="toast" class:show={message !== null} role="status" aria-live="polite">
   {#if message !== null}
-    <img src={image} alt="" />
+    <Sprite src={image} size={46} />
     <span>{message}</span>
   {/if}
 </div>
@@ -22,7 +23,6 @@
     z-index: 60;
   }
   .toast.show { transform: none; opacity: 1; visibility: visible; }
-  .toast img { width: 46px; height: 46px; }
 
   @media (max-width: 760px) {
     .toast { left: 8px; right: 8px; bottom: 96px; }

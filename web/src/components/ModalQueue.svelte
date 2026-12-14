@@ -4,6 +4,7 @@
   import { QueuePoll } from "../lib/queuepoll.svelte";
   import { getSpend } from "../lib/api";
   import { ago, dur } from "../lib/format";
+  import JobSprite from "./JobSprite.svelte";
   import SpendPanel from "./SpendPanel.svelte";
   import StatePill from "./StatePill.svelte";
 
@@ -30,7 +31,7 @@
 </script>
 
 {#snippet identity(job: ModalRow)}
-  <span class="jname">{job.name || job.run || "Unlabelled job"}</span>
+  <span class="jname"><JobSprite {job} />{job.name || job.run || "Unlabelled job"}</span>
   <span class="small dim ctx">{[job.run !== job.name ? job.run : null, job.project, job.machine].filter(Boolean).join(" · ")}</span>
 {/snippet}
 
@@ -73,7 +74,7 @@
           {/each}
         </ul>
         {#if history.length > limit}
-          <button type="button" onclick={() => limit += 20}>Show more</button>
+          <button class="more" type="button" onclick={() => limit += 20}>Show more</button>
         {/if}
       {/if}
     </details>
@@ -96,6 +97,7 @@
 
 <style>
   .warn { color: #8a5a12; }
+  .more { border: 0; background: none; color: var(--accent-ink); padding: 6px; font-weight: 800; }
   .jobs { list-style: none; margin: 6px 0 0; padding: 0; max-height: 340px; overflow: auto; }
   .open { width: 100%; background: none; border: 0; text-align: left; color: inherit; display: flex;
     align-items: center; gap: 8px; padding: 6px; flex-wrap: wrap; border-radius: 8px; }
@@ -103,6 +105,6 @@
   .open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   button { cursor: pointer; }
   summary { cursor: pointer; margin-top: 4px; font-weight: 800; }
-  .jname { font-weight: 800; overflow-wrap: anywhere; }
+  .jname { display: inline-flex; align-items: center; gap: 8px; font-weight: 800; overflow-wrap: anywhere; }
   .ctx { overflow-wrap: anywhere; }
 </style>

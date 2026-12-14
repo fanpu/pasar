@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Sprite from "./Sprite.svelte";
   import { dur, fmtGib, isOom, reasonLabel } from "../lib/format";
   import { mascot } from "../lib/mascot.svelte";
   import type { JobDetail, JobView } from "../lib/types";
@@ -25,7 +26,7 @@
 
 {#if job.state === "failed"}
   <div class="reason">
-    <img src={image} alt="" />
+    <Sprite src={image} size={84} />
     <div>
       <div class="t">{reasonLabel(job.reason)}</div>
       <div class="m mono">{job.summary}</div>
@@ -41,7 +42,6 @@
 
 <style>
   .reason { display: flex; gap: 12px; align-items: center; background: var(--fail-bg); border-radius: 18px; padding: 12px 14px; margin-bottom: 12px; }
-  .reason img { width: 84px; height: 84px; flex: none; }
   .reason .t { font-weight: 900; color: var(--fail); font-size: 16px; }
   .reason .m { margin-top: 3px; font-size: 12px; color: #7b3a47; word-break: break-word; }
   .tail {

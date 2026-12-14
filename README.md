@@ -191,6 +191,23 @@ should accept.
 pasar ships its own mascot sprites. To use your own, put images in `~/.config/pasar/mascot/`,
 named after the states listed in [docs/design.md](docs/design.md).
 
+You can also use a sheet of square sprites. Save it as `sheet-1.png` or `sheet-1.webp`
+in the same directory and add a `sheets.json` file alongside it. This example maps
+a four-column sheet to the header and job rows.
+
+```json
+[
+  {"file": "sheet-1.png", "cols": 4, "rows": 3,
+   "states": {"idle": [0], "local-running": [1, 2], "cloud-completed": [11]}}
+]
+```
+
+Count from zero across each row, starting at the top left. Here the bottom-right
+sprite marks a completed cloud job. Each running local job keeps one of the two
+poses listed for it. To add another sheet, give it a different number and append
+another entry to the array. An individual image for a state takes priority over
+the sheet. Reload the dashboard to see changes.
+
 ### Browser smoke test
 
     cd web && npm run e2e

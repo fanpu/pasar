@@ -1,4 +1,6 @@
 <script lang="ts">
+  import JobSprite from "./JobSprite.svelte";
+  import Sprite from "./Sprite.svelte";
   import { getJob, cancelJob, setBid, restartJob, getEvents, getGpu, getMetrics, getUsage, ApiError, via } from "../lib/api";
   import { mascot } from "../lib/mascot.svelte";
   import { dur, fmtGib, gib, hm, metric } from "../lib/format";
@@ -420,7 +422,7 @@
       <h2 id="jobpanel-heading" tabindex="-1" bind:this={headingEl}>No job #{id}.</h2>
       <button class="x" type="button" onclick={onclose} aria-label="Close">✕</button>
     </div>
-    <img src={mascotImg} alt="" width="72" height="72" />
+    <Sprite src={mascotImg} size={72} />
   {:else if jobView === null}
     <div class="dhead">
       <h2 id="jobpanel-heading" tabindex="-1" bind:this={headingEl}>
@@ -428,9 +430,10 @@
       </h2>
       <button class="x" type="button" onclick={onclose} aria-label="Close">✕</button>
     </div>
-    <img src={mascotImg} alt="" width="72" height="72" />
+    <Sprite src={mascotImg} size={72} />
   {:else}
     <div class="dhead">
+      <JobSprite job={jobView} />
       <JobChip id={jobView.id} tags={jobView.tags} machine={machine ?? undefined} />
       <h2 id="jobpanel-heading" tabindex="-1" bind:this={headingEl}>{jobView.name}</h2>
       <StatePill job={jobView} />

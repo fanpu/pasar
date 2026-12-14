@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Sprite from "./Sprite.svelte";
   import { getJobsBetween } from "../lib/api";
   import { GIB, fmtGib } from "../lib/format";
   import { money } from "../lib/cloud";
@@ -437,7 +438,7 @@
   <div class="tlwrap" bind:clientWidth={wrapperWidth}>
     {#if isEmpty}
       <div class="tlempty" style="height: {Math.max(chartsHeight, 140)}px">
-        <img src={mascot.pick("hmm")} alt="" width="64" height="64" />
+        <Sprite src={mascot.pick("hmm")} size={64} />
         <p>{following && t1 > now ? "Nothing scheduled." : loading ? "Looking back…" : "Nothing ran in this window."}</p>
       </div>
     {/if}
@@ -681,7 +682,6 @@
   .nowdot { fill: var(--accent); }
 
   .tlempty { position: absolute; inset: 0; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--ink-2); font-weight: 700; }
-  .tlempty img { width: 64px; height: 64px; }
   .tlempty p { margin: 0; }
 
   .tlkey { display: flex; gap: 14px; font-size: 12px; font-weight: 700; color: var(--ink-2); margin-top: 6px; flex-wrap: wrap; }
