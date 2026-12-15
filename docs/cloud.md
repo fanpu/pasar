@@ -217,14 +217,15 @@ provider.
 
 - **At submit**, for a cloud job pasar:
   1. finds the git repository containing `--cwd`;
-  2. requires `pyproject.toml` and `uv.lock` in the uv project that contains `--cwd`, and checks
+  2. requires `pyproject.toml` and `uv.lock` in the uv project that contains `--cwd` (the nearest
+     directory with a `uv.lock`, from `--cwd` up to the repository root), and checks
      that the lock resolves for the target platform by running
      `uv sync --frozen --dry-run --python-platform x86_64-manylinux_2_28 --no-install-project`.
      That runs offline against the lock in about a second, honours the project's own package
      indexes (a plain `uv export` does not, which makes a custom torch index look unsatisfiable),
      and fails before anything is paid for;
-  3. writes `jobs/<id>/bundle.tar`: the files git lists (tracked, plus untracked-but-not-ignored),
-     with a size limit (`bundle_max`, default 256 MiB) and a clear error naming the largest files if
+  3. writes `jobs/<id>/bundle.tar`: the files git lists (tracked, plus untracked-but-not-ignored)
+     inside that uv project, and nothing else in the repository, with a size limit (`bundle_max`, default 256 MiB) and a clear error naming the largest files if
      it's exceeded. The git commit and diff are recorded as for local jobs.
 
   Submit fails fast on any of these, so a mistake costs nothing.
@@ -235,8 +236,8 @@ provider.
   content, so the first job for a lockfile pays the build (minutes, mostly torch) and later jobs
   start fast. pasar records the image ref per environment hash and shows "building image" as its
   own start-up phase.
-- **In the container**, the bundle is unpacked at `/pasar/work`, which is the repository root, the
-  working directory is the same path relative to the repository root as locally, and the project's
+- **In the container**, the bundle is unpacked at `/pasar/work`, which is the uv project's
+  directory, the working directory is the same path relative to that directory as locally, and the project's
   `.venv` is a symlink to the image's environment. So `.venv/bin/python train.py` and
   `uv run train.py` both just work. The project itself is not installed into the environment
   (`--no-install-project`, so a code change doesn't invalidate the image), so `/pasar/work` goes
@@ -686,7 +687,14 @@ from Modal in five ways.
   `machine_hour_cost_<gpu>:<count>`, and that is the whole hourly cost.
 - **Nothing is built ahead of time.** Every attempt runs `uv sync` against the job's lockfile
   before the job starts, and that time is billed. A `base_image` with the environment already
-  installed shortens it.
+  installed shortens it. The Hub's own timeout for the job counts that setup too, and pasar sets
+  it only `grace` + 60 s past the run time it allows the job. So a job that uses all of its run
+  time after a setup longer than that is ended by the Hub with no exit line, and looks reclaimed.
+- **The persist dir is a mounted bucket, not a disk.** hf-mount's README says that, by default,
+  a file is uploaded when it is closed (a crash before then loses it), an existing file can only
+  be overwritten whole, and deleting a file then creating it under the same name fails with
+  `EPERM`. It does not say whether `rename` works, so the usual "save to a temporary file, then
+  `os.replace` it over `latest.pt`" pattern has not been checked there.
 - **Files go through one private bucket per target**, `<namespace>/pasar-<target>`. It holds each
   attempt's bundle (deleted when the attempt ends), the environment, and every job's persist dir
   under `persist/<job>/`.

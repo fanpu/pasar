@@ -8,7 +8,7 @@ import shlex
 
 from pasar.cloud.base import CloudLaunch
 
-WORK = "/pasar/work"        # the repository, unpacked from the bundle: this is its root
+WORK = "/pasar/work"        # the uv project, unpacked from the bundle: this is its root
 ENV = "/env"                # the image's uv project, and so /env/.venv, the environment
 LIB = "/pasar/lib"          # pasar_job, injected so the wrapper runs whatever the job depends on
 PERSIST = "/pasar/persist"  # a provider volume: outlives the attempt, so checkpoints do too

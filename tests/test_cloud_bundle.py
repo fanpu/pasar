@@ -42,6 +42,26 @@ def test_bundle_records_cwd_relative_to_repo_root(tmp_path):
     assert b.rel_cwd == "sub"
 
 
+def test_bundle_is_the_uv_project_that_contains_cwd(tmp_path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "slides.pdf").write_bytes(b"0" * 4096)
+    proj = repo / "course" / "code"
+    (proj / "pkg").mkdir(parents=True)
+    (proj / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
+    (proj / "uv.lock").write_text("version = 1\n")
+    (proj / "pkg" / "train.py").write_text("print('hi')\n")
+    (proj / "up").symlink_to(repo / "slides.pdf")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    with pytest.raises(BundleError, match="symlink up points outside the uv project"):
+        build_bundle(str(proj / "pkg"), tmp_path / "b.tar", max_bytes=2048)
+    (proj / "up").unlink()
+    b = build_bundle(str(proj / "pkg"), tmp_path / "b.tar", max_bytes=2048)
+    assert names(b) == ["pkg/train.py", "pyproject.toml", "uv.lock"]
+    assert b.root == str(proj.resolve()) and b.rel_cwd == "pkg"
+    assert sorted(b.env.files) == ["pyproject.toml", "uv.lock"]
+
+
 def test_bundle_over_limit_names_the_biggest_files(tmp_path):
     repo = git_repo(tmp_path / "repo")
     (repo / "weights.pt").write_bytes(b"0" * 4096)

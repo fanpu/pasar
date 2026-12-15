@@ -26,8 +26,8 @@ class EnvSpec:
 @dataclass
 class Bundle:
     path: Path
-    root: str                    # repository root on the local machine
-    rel_cwd: str                 # working directory relative to the root
+    root: str                    # the uv project's directory on the local machine
+    rel_cwd: str                 # working directory relative to it
     env: EnvSpec
     size: int
 
@@ -209,23 +209,40 @@ def _env_key(files: dict[str, bytes]) -> str:
     return digest.hexdigest()[:16]
 
 
-def snapshot_code(cwd: str, dest: Path, max_bytes: int) -> tuple[str, str, int]:
+def _project_dir(cwd: Path, root: Path) -> Path:
+    """The uv project a cloud job runs in: the nearest directory holding a uv.lock, from `cwd`
+    up to the repository root, which is where uv itself finds a workspace's lockfile."""
+    for d in (cwd, *cwd.parents):
+        if (d / "uv.lock").is_file():
+            return d
+        if d == root:
+            break
+    raise BundleError(f"cloud jobs need a uv.lock next to pyproject.toml in {cwd} or a directory "
+                      f"above it, up to the repository root {root}")
+
+
+def snapshot_code(cwd: str, dest: Path, max_bytes: int,
+                  project: bool = False) -> tuple[str, str, int]:
     """Tar the git-tracked and untracked-but-not-ignored files of `cwd`'s repository into
-    `dest`. Returns the repository root, `cwd` relative to it, and the files' total size."""
+    `dest`, or with `project` only those of the uv project that contains `cwd`. Returns the
+    directory that was bundled, `cwd` relative to it, and the files' total size."""
     try:
         root = _git(cwd, "rev-parse", "--show-toplevel").strip()
     except BundleError as e:
         raise BundleError(f"jobs that leave this machine must run inside a git repository: {e}") from None
     root_path = Path(root).resolve()
-    rel_cwd = str(Path(cwd).resolve().relative_to(root_path))
-    listed = _list_files(cwd)
+    base = _project_dir(Path(cwd).resolve(), root_path) if project else root_path
+    prefix = "" if base == root_path else f"{base.relative_to(root_path)}/"
+    where = "the repository" if base == root_path else f"the uv project in {base}"
+    rel_cwd = str(Path(cwd).resolve().relative_to(base))
+    listed = [n[len(prefix):] for n in _list_files(cwd) if n.startswith(prefix)]
     sizes = {}
     for name in listed:
-        path = root_path / name
+        path = base / name
         if path.is_symlink():
             target = Path(os.path.realpath(path))
-            if not (target == root_path or target.is_relative_to(root_path)):
-                raise BundleError(f"symlink {name} points outside the repository, to {target}")
+            if not (target == base or target.is_relative_to(base)):
+                raise BundleError(f"symlink {name} points outside {where}, to {target}")
             sizes[name] = path.lstat().st_size
         elif path.is_file():
             sizes[name] = path.stat().st_size
@@ -239,16 +256,19 @@ def snapshot_code(cwd: str, dest: Path, max_bytes: int) -> tuple[str, str, int]:
     with tarfile.open(dest, "w") as tar:
         for name in sizes:
             try:
-                tar.add(root_path / name, arcname=name)
+                tar.add(base / name, arcname=name)
             except FileNotFoundError:
                 raise BundleError(f"{name} disappeared while the bundle was being built") from None
             except OSError as e:
                 raise BundleError(f"can't read {name} to bundle it: {e}") from None
-    return root, rel_cwd, total
+    return (root if base == root_path else str(base)), rel_cwd, total
 
 
 def build_bundle(cwd: str, dest: Path, max_bytes: int) -> Bundle:
-    root, rel_cwd, total = snapshot_code(cwd, dest, max_bytes)
+    """A cloud job's bundle holds only the uv project that contains `cwd`, so the rest of a
+    repository (papers, slides, other projects) is neither uploaded nor counted against the
+    limit, and the project's lockfile sits at the root of the environment spec."""
+    root, rel_cwd, total = snapshot_code(cwd, dest, max_bytes, project=True)
     env_files = _env_files(Path(root).resolve())
     return Bundle(dest, root, rel_cwd, EnvSpec(env_files, _env_key(env_files)), total)
 
