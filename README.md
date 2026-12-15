@@ -131,6 +131,11 @@ finished: then whatever is still there is deleted, and for a job nobody pulled t
 copy. **Storage is billed even when no compute is running**, and pasar's budgets
 count compute only.
 
+[Hugging Face Jobs](https://huggingface.co/docs/huggingface_hub/guides/jobs) works the same
+way. Install `'pasar[hf]'`, run `hf auth login`, and add a target with `provider = "hf"`. Every
+attempt installs its environment at start, and that time is billed. See
+[docs/cloud.md](docs/cloud.md#hugging-face-jobs) for what else differs from Modal.
+
 See [docs/cloud.md](docs/cloud.md) for the design and every setting, and
 [`src/pasar/agents-cloud.md`](src/pasar/agents-cloud.md) (`pasar guide cloud`) for the rules
 agents follow, including when a cloud GPU is worth asking for.

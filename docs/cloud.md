@@ -185,6 +185,7 @@ terminate after the grace period, and preemption loses more work.
 | Provider | Launch | Output | Graceful stop | Billing | Notes |
 |---|---|---|---|---|---|
 | Modal | `Sandbox.create` with an image from `Image.uv_sync` | sandbox stdout stream | `Sandbox.exec` sends SIGTERM to the wrapper | workspace billing report, per tag | the reference provider |
+| Hugging Face Jobs (built) | `run_job` on a stock uv image, after copying the bundle and environment to a private Storage Bucket | `fetch_job_logs`, followed again from the start if it breaks | a stop file in the bucket, which a loop in the entry script turns into SIGTERM | none; estimate only | `uv sync` runs inside every attempt and is billed |
 | Container clouds (RunPod, …) | create a pod from a base CUDA image with the wrapper as its command | log API | API stop with grace, or exec | varies | the environment is built in the container at start, cached on a network volume |
 | VM clouds (Lambda, …) | start an instance, then run the wrapper over SSH | the SSH session | SSH `kill -TERM` | usually none; estimate only | a VM has minutes of boot overhead, so a later version could reuse it across jobs |
 | SkyPilot bridge | `sky launch` | `sky logs` | `sky cancel` | none | one provider that reaches many clouds, at the cost of a heavy dependency |
@@ -192,6 +193,22 @@ terminate after the grace period, and preemption loses more work.
 These are shapes to check the interface against, not commitments. The interface is shaped around the
 lowest common denominator: something that runs one command with some GPUs, an image or base image,
 environment variables and a volume, and returns its output. Everything richer is a capability.
+
+### Adding a provider
+
+Modal and Hugging Face share one base class, `RemoteProvider` in `src/pasar/cloud/remote.py`. It
+already does the parts every provider needs. It hands back a handle at once and starts the remote
+attempt on a thread, keeps each attempt's output in memory for the pump, re-attaches after a
+pasard restart, and ends an attempt that nothing is following. It also caches the price list,
+tracks accounts that refused a launch, and checks every persist path before a download or
+delete.
+
+A new provider is a subclass plus one line in `_FACTORIES` in `src/pasar/cloud/providers.py`. The
+subclass sets `name` and implements the calls its SDK makes differently. These start an attempt,
+find one by handle, follow its output until it ends, ask it to stop, terminate it, and fetch the
+price list. It also lists, downloads and deletes persist files. The module docstring of
+`remote.py` lists each method and what it must do. `modal_provider.py` and `hf_provider.py` are
+two worked examples, one with exec and streamed output and one without.
 
 ## Environment
 
@@ -644,6 +661,42 @@ provider. A target left without a provider keeps its waiting jobs (paused, await
 queued) where they are until it has one again; only a running job is failed, since nothing can
 follow its attempt. A job that finished meanwhile is pulled once the provider is back, however
 long that took: the retention sweep never deletes a job no automatic pull has tried.
+
+### Hugging Face Jobs
+
+```toml
+[clouds.hf]
+provider = "hf"
+profile = "your-token"        # a token name from `hf auth list`; unset, the default token
+# namespace = "your-org"      # whose Jobs, bucket and credit; unset, the token's own user
+budget = { daily = 20.0 }
+# base_image = "ghcr.io/astral-sh/uv:python3.12-bookworm"   # the default
+# volumes = { "/data" = "datasets/org/name" }   # a Hub dataset, model, space or bucket
+```
+
+Install the SDK with `uv pip install 'pasar[hf]'` and log in with
+`hf auth login`. Every other key works as it does for Modal. The provider behaves differently
+from Modal in five ways.
+
+- **`--gpu` names a GPU model and count or a flavor.** `--gpu A10G` and `--gpu H200:4` launch the
+  cheapest flavor with that GPU and count. `--gpu a10g-large` or `--gpu cpu-basic` asks for a
+  flavor by name. `pasar cloud` lists what the Hub sells. `A10` and `A100-80GB` also work, so a
+  command written for Modal runs here.
+- **Prices are per machine.** A flavor's price includes its CPU and memory. Rates are keyed
+  `machine_hour_cost_<gpu>:<count>`, and that is the whole hourly cost.
+- **Nothing is built ahead of time.** Every attempt runs `uv sync` against the job's lockfile
+  before the job starts, and that time is billed. A `base_image` with the environment already
+  installed shortens it.
+- **Files go through one private bucket per target**, `<namespace>/pasar-<target>`. It holds each
+  attempt's bundle (deleted when the attempt ends), the environment, and every job's persist dir
+  under `persist/<job>/`.
+- **A graceful stop is a file.** The Hub cannot run a command inside a job, so pasar writes
+  `attempts/<handle>/stop` to the bucket and the job's entry script sends the wrapper SIGTERM
+  within 5 seconds. The Hub reports no exit code either. pasar reads the wrapper's own exit line,
+  and falls back to the job's final stage (COMPLETED, ERROR or CANCELED).
+
+`credit` reads a prepaid balance as the account's limit. A postpaid account reports none.
+`pasar cloud check` checks Modal targets only.
 
 ### Running from several accounts
 
