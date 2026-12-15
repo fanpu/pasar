@@ -292,7 +292,7 @@
       <div class="jid">
         <JobSprite {job} />
         <JobChip id={job.id} tags={job.tags} machine={job.machine} />
-        <div>
+        <div class="jtext">
           <div class="jname">{job.name}</div>
           {#if job.tags.length > 0}
             <div class="jtags">
@@ -527,7 +527,7 @@
   tr.row { cursor: pointer; }
   tr.row:hover td { background: #fff6f9; }
   tr.row.sel td { background: #fdf0f5; }
-  .statecell { display: inline-flex; align-items: center; gap: 5px; }
+  .statecell { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
   .cloudbadge { display: inline-flex; color: var(--cloud-ic); }
   .mtag { font-size: 10px; font-weight: 900; color: var(--ink-2); background: none; border: 1.5px solid var(--line-2); border-radius: 99px; padding: 0 6px; line-height: 1.4; cursor: pointer; }
   .mtag:hover { color: var(--ink); border-color: var(--accent); }

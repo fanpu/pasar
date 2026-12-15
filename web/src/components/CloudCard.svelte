@@ -354,7 +354,7 @@
   .stitle { font-size: 11.5px; font-weight: 900; color: var(--ink-3); text-transform: uppercase; letter-spacing: .6px; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
   .stitle .count { background: var(--gray-bg); color: var(--ink-2); border-radius: 99px; padding: 1px 8px; font-size: 11px; }
 
-  .crow { display: flex; align-items: center; gap: 14px; padding: 12px 4px; border-top: 1.5px solid #f7eff3; }
+  .crow { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 12px 4px; border-top: 1.5px solid #f7eff3; }
   .stitle + .crow { border-top: 0; }
   .who { min-width: 190px; flex: none; }
   .jname { font-weight: 800; text-decoration: none; }
@@ -370,7 +370,7 @@
   .money .est { color: var(--ink); font-weight: 800; }
   .money .cap { color: var(--ink-2); margin-top: 3px; }
   .money .reason { color: var(--stop); font-weight: 700; margin-top: 3px; }
-  .racts { display: flex; align-items: center; gap: 8px; flex: none; }
+  .racts { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
   .phase-wrap { min-width: 150px; flex: none; }
   .timebar { width: 160px; flex: none; }
   .timebar .t { font-size: 11.5px; font-weight: 700; color: var(--ink-2); margin-bottom: 3px; }
