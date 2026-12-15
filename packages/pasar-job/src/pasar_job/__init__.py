@@ -1,6 +1,8 @@
 """Helpers for jobs running under pasar.
 
-Every function is a no-op outside pasar, so scripts can call them unconditionally.
+Every function is a no-op outside pasar, so scripts can call them unconditionally. The reporting
+functions (`checkpoint`, `resumed`, `progress`, `note`) never raise: a bad argument or a failed
+write is dropped with one warning on stderr, so reporting can never crash a training run.
 """
 
 from __future__ import annotations
@@ -61,16 +63,34 @@ def persist_dir() -> str:
     return path
 
 
-def _emit(event: str, **fields) -> None:
-    path = os.environ.get("PASAR_EVENTS")
-    if not path:
+_warned: set[str] = set()
+
+
+def _warn(key: str, message: str) -> None:
+    """Print `message` to stderr the first time `key` comes up in this process."""
+    if key in _warned:
         return
-    record = {"event": event, **{k: v for k, v in fields.items() if v is not None}}
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    _warned.add(key)
     try:
-        os.write(fd, (json.dumps(record) + "\n").encode())
-    finally:
-        os.close(fd)
+        print(f"pasar_job: {message}", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+def _emit(event: str, **fields) -> None:
+    try:
+        path = os.environ.get("PASAR_EVENTS")
+        if not path:
+            return
+        record = {"event": event, **{k: v for k, v in fields.items() if v is not None}}
+        line = json.dumps(record, allow_nan=False) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        try:
+            os.write(fd, line.encode())
+        finally:
+            os.close(fd)
+    except Exception as e:
+        _warn(f"emit {event}", f"could not report a {event} event ({e!r}); dropped it")
 
 
 def checkpoint(step: int | None = None) -> None:
@@ -88,15 +108,28 @@ _RESERVED = {"event", "step", "total_steps"}
 
 def progress(step: int, total_steps: int, **metrics: float) -> None:
     """Report progress out of `total_steps` (pasar projects the finish time from it), optionally
-    with numeric metrics (e.g. loss=1.84) the UI can chart."""
-    if isinstance(total_steps, bool) or not isinstance(total_steps, int) or total_steps <= 0:
-        raise ValueError(f"total_steps must be a positive integer, got {total_steps!r}")
-    for name, value in metrics.items():
-        if name in _RESERVED:
-            raise ValueError(f"reserved metric name: {name}")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise ValueError(f"metric {name} must be a finite number, got {value!r}")
-    _emit("progress", step=step, total_steps=total_steps, **metrics)
+    with numeric metrics (e.g. loss=1.84) the UI can chart. A metric that is not a finite number
+    (a diverged run's NaN loss) is left out, and a `total_steps` that is not a positive integer
+    is left out too; the rest is still reported."""
+    try:
+        if isinstance(total_steps, bool) or not isinstance(total_steps, int) or total_steps <= 0:
+            _warn("progress total_steps",
+                  f"total_steps must be a positive integer, got {total_steps!r}; left it out")
+            total_steps = None
+        kept = {}
+        for name, value in metrics.items():
+            if name in _RESERVED:
+                _warn(f"progress reserved {name}", f"reserved metric name {name!r}; left it out")
+            elif (isinstance(value, bool) or not isinstance(value, (int, float))
+                  or not math.isfinite(value)):
+                _warn(f"progress metric {name}",
+                      f"metric {name} must be a finite number, got {value!r}; left it out")
+            else:
+                kept[name] = value
+    except Exception as e:
+        _warn("progress", f"could not check a progress report ({e!r}); dropped its metrics")
+        kept = {}
+    _emit("progress", step=step, total_steps=total_steps, **kept)
 
 
 def note(text: str) -> None:

@@ -147,7 +147,9 @@ Install the job-side helper into the job's own environment (no dependencies; not
     uv pip install "pasar-job @ git+https://github.com/fanpu/pasar#subdirectory=packages/pasar-job"
 
 Every function in `pasar_job` is a safe no-op when the script isn't running under pasar, so you can
-call them unconditionally, including in code you also run by hand. What's available:
+call them unconditionally, including in code you also run by hand. The reporting calls
+(`checkpoint`, `resumed`, `progress`, `note`) never raise: a bad argument or a failed write is
+dropped with one warning on stderr. What's available:
 
 | Function | Purpose |
 |---|---|
@@ -155,7 +157,7 @@ call them unconditionally, including in code you also run by hand. What's availa
 | `pasar_job.resumed(step=None)` | Report that the checkpoint was loaded and useful work has resumed. |
 | `pasar_job.checkpoint(step=None)` | Report that a checkpoint was just saved. Work since the last checkpoint is what's lost on preemption, so call this often (at least every ~30 minutes). |
 | `pasar_job.on_preempt(fn, exit_code=143)` | Register `fn` to run on SIGTERM (e.g. save a checkpoint), then exit. pasar sends SIGTERM and waits `PASAR_GRACE_SECONDS` (your `--grace`) before SIGKILL. Call from the main thread. |
-| `pasar_job.progress(step, total_steps, **metrics)` | Report progress out of `total_steps` (required, a positive integer). pasar projects a running job's finish from it, instead of from `--time`: time so far × steps left ÷ steps done this attempt (counted from the step you passed to `resumed`). Report at least every few minutes. Extra keyword args must be finite numbers (e.g. `loss=1.84`) — the UI charts each one as its own line on the job's Metrics tab. |
+| `pasar_job.progress(step, total_steps, **metrics)` | Report progress out of `total_steps` (required, a positive integer). pasar projects a running job's finish from it, instead of from `--time`: time so far × steps left ÷ steps done this attempt (counted from the step you passed to `resumed`). Report at least every few minutes. Extra keyword args are numbers (e.g. `loss=1.84`) — the UI charts each one as its own line on the job's Metrics tab. A metric that is not a finite number (say a NaN loss) is left out with one warning on stderr, and the step is still reported. |
 | `pasar_job.note(text)` | Leave a free-text note on the job (e.g. "switched to lr 1e-5"). |
 | `pasar_job.job_id() / .attempt() / .job_dir()` | Introspect the current job ID, attempt number (from 1), and scratch directory. |
 | `pasar_job.persist_dir() -> str` | A directory that outlives this attempt: write checkpoints here. In the cloud it is a volume shared by every attempt of the job; locally it falls back to `.job_dir()`, then to the working directory. Created if it doesn't exist. |

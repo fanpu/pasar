@@ -98,15 +98,25 @@ def test_progress_metrics(events_file):
 
 @pytest.mark.parametrize("bad", [{"event": 1.0}, {"loss": float("nan")}, {"loss": "high"},
                                  {"loss": float("inf")}, {"lr": True}])
-def test_progress_rejects_bad_metrics(events_file, bad):
-    with pytest.raises(ValueError):
-        pasar_job.progress(1, 10, **bad)
+def test_progress_drops_bad_metrics_and_keeps_the_step(events_file, bad):
+    pasar_job.progress(1, 10, ok=0.5, **bad)
+    assert read_events(events_file)[-1] == {"event": "progress", "step": 1, "total_steps": 10,
+                                            "ok": 0.5}
 
 
 @pytest.mark.parametrize("total", [None, 0, -5, 2.5, True, "100"])
-def test_progress_requires_positive_total_steps(events_file, total):
-    with pytest.raises(ValueError):
-        pasar_job.progress(1, total)
+def test_progress_drops_a_bad_total_steps(events_file, total):
+    pasar_job.progress(1, total)
+    assert read_events(events_file)[-1] == {"event": "progress", "step": 1}
+
+
+def test_reporting_never_raises_and_warns_once(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(pasar_job, "_warned", set())
+    monkeypatch.setenv("PASAR_EVENTS", str(tmp_path / "missing-dir" / "events.jsonl"))
+    for _ in range(2):
+        pasar_job.checkpoint(1)
+        pasar_job.note(object())
+    assert capsys.readouterr().err.count("checkpoint event") == 1
 
 
 def test_progress_total_steps_is_required(events_file):
