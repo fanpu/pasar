@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 modal = ["modal>=1.5"]
+hf = ["huggingface_hub>=2.7"]
 
 [project.scripts]
 pasar = "pasar.cli:main"

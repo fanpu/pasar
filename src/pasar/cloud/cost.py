@@ -11,13 +11,26 @@ was never meant to be exact to the cent.
 import datetime as dt
 from collections.abc import Callable
 
+MACHINE_RATE = "machine_hour_cost_"
+
 
 def hourly_rate(rates: dict, gpu: str, count: int, cpu: float = 4.0, mem_gib: float = 32.0) -> float:
     """Dollars per hour for `count` GPUs of `gpu` plus the CPU and memory the sandbox around
     them costs. The GPU rate alone understates the job; an unpriced GPU, a rate table missing
     the sandbox's own rates, or a rate that is zero or negative all raise `KeyError` rather than
     quietly pricing that part at zero or less — nothing gets approved against a price that
-    cannot be real."""
+    cannot be real.
+
+    A provider that rents fixed machines rather than GPUs by the hour (Hugging Face Jobs sells
+    `h200x4`, CPU and memory included, at one price) lists `machine_hour_cost_<gpu>:<count>`
+    instead: the whole machine's price, used as it is when present."""
+    machine_key = f"{MACHINE_RATE}{gpu.lower()}:{count}"
+    if machine_key in rates:
+        machine_rate = float(rates[machine_key])
+        if machine_rate <= 0:
+            raise KeyError(f"non-positive rate for {gpu!r}:{count}; refusing to estimate "
+                           "against a price that cannot be real")
+        return machine_rate
     gpu_key = f"gpu_hour_cost_{gpu.lower()}"
     if gpu_key not in rates:
         raise KeyError(f"no rate for GPU {gpu!r}; refusing to estimate blind")

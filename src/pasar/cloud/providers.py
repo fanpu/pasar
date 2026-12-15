@@ -10,7 +10,10 @@ log = logging.getLogger(__name__)
 
 INSTALL_HINT = {"modal": "if modal is not installed, install it with `uv pip install "
                          "'pasar[modal]'`; if it is, check ~/.modal.toml has exactly one active "
-                         "profile and the target's `profile`; then restart pasard"}
+                         "profile and the target's `profile`; then restart pasard",
+                "hf": "if huggingface_hub is not installed, install it with `uv pip install "
+                      "'pasar[hf]'`; if it is, check the target's `profile` names a token in "
+                      "`hf auth list`; then restart pasard"}
 
 
 def _MODAL(target: CloudTarget, state_dir: Path):
@@ -20,8 +23,16 @@ def _MODAL(target: CloudTarget, state_dir: Path):
     return ModalProvider(target, state_dir)
 
 
-# Looked up through the module global rather than bound here, so a test can replace _MODAL.
-_FACTORIES = {"modal": lambda target, state_dir: _MODAL(target, state_dir)}
+def _HF(target: CloudTarget, state_dir: Path):
+    from pasar.cloud.hf_provider import HFProvider
+
+    return HFProvider(target, state_dir)
+
+
+# Looked up through the module globals rather than bound here, so a test can replace _MODAL.
+# A new provider is one `RemoteProvider` subclass (see pasar.cloud.remote) and one line here.
+_FACTORIES = {"modal": lambda target, state_dir: _MODAL(target, state_dir),
+              "hf": lambda target, state_dir: _HF(target, state_dir)}
 
 
 def build_providers(cfg: Config, data_dir: Path) -> dict[str, object]:

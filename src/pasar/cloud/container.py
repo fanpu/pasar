@@ -49,10 +49,13 @@ def container_env(req: CloudLaunch) -> dict[str, str]:
     return env
 
 
-def entry_script(req: CloudLaunch) -> str:
+def entry_script(req: CloudLaunch, before_exec: list[str] | None = None) -> str:
     """The shell the container runs. It ends in `exec` so the wrapper replaces this shell and
     becomes PID 1: a graceful stop is delivered by signalling PID 1, and a shell left in front
-    of the wrapper would swallow the signal, and with it the job's last checkpoint."""
+    of the wrapper would swallow the signal, and with it the job's last checkpoint.
+
+    `before_exec` is a provider's own setup lines, run in the job's directory just before the
+    wrapper takes over (Hugging Face starts a stop-file watcher there)."""
     work = shlex.quote(WORK)
     # A plain join would carry a hostile rel_cwd's trailing "/" straight through, which
     # shlex.quote must preserve; only "." is special-cased away so the root doesn't end up
@@ -69,6 +72,7 @@ def entry_script(req: CloudLaunch) -> str:
         f"rm -rf {work}/.venv",
         f"ln -sfn {ENV}/.venv {work}/.venv",
         f"cd {cwd}",
+        *(before_exec or []),
         # req.command is already one fully-quoted shell line (see wrapper_command), so it goes
         # in verbatim: quoting it again would hand the wrapper its own command line as one word.
         f"exec {req.command}",

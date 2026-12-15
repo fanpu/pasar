@@ -272,7 +272,7 @@ def _extra_rates(rates: dict) -> str:
     also prices model endpoints nothing here runs — Modal's runs to dozens of keys. `--json`
     keeps every key. Sub-cent rates keep their digits: 32 GiB at $0.024 is not 32 at $0.02."""
     kept = {k: v for k, v in rates.items()
-            if not k.startswith("gpu_hour_cost_") and "endpoint" not in k}
+            if not k.startswith(("gpu_hour_cost_", "machine_hour_cost_")) and "endpoint" not in k}
     return ", ".join(f"{k}=${v:.4g}" for k, v in sorted(kept.items())) or "none"
 
 

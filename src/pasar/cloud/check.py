@@ -122,7 +122,8 @@ def check_targets(targets: list[CloudTarget], sdk=None) -> CloudCheckResult:
     the `modal` module in tests, the way `ModalProvider` takes one; production code leaves it
     `None` and gets a lazy import, so a pasar with no cloud target configured never needs `modal`
     installed at all."""
-    with_profile = [t for t in targets if t.profile]
+    # Only Modal targets: a Hugging Face profile names an `hf auth` token, not a ~/.modal.toml one.
+    with_profile = [t for t in targets if t.profile and t.provider == "modal"]
     if not with_profile:
         return CloudCheckResult()
     if sdk is None:
