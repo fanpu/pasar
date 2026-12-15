@@ -23,13 +23,14 @@ def test_parse_line_drops_step_outside_signed_64_bit_range():
     assert parse_line(in_range).step == 2**63 - 1
 
 
-def test_parse_line_rejects_non_finite_json_numbers():
-    # json.loads accepts NaN/Infinity/-Infinity and oversized float literals by default; a job
-    # emitting one of these must not make it through as a usable event.
-    assert parse_line('{"event": "progress", "step": 1, "loss": NaN}') is None
-    assert parse_line('{"event": "progress", "step": 1, "loss": Infinity}') is None
-    assert parse_line('{"event": "progress", "step": 1, "loss": -Infinity}') is None
-    assert parse_line('{"event": "progress", "step": 1, "loss": 1e999}') is None
+def test_parse_line_drops_only_non_finite_fields():
+    # json.loads accepts NaN/Infinity/-Infinity and oversized float literals by default. A
+    # diverged run's progress must still count, without the non-finite metric.
+    for bad in ("NaN", "Infinity", "-Infinity", "1e999", "[1, NaN]", '{"a": NaN}'):
+        e = parse_line(f'{{"event": "progress", "step": 7, "total_steps": 10, "loss": {bad}}}')
+        assert e.step == 7 and e.payload == {"step": 7, "total_steps": 10}
+    assert parse_line('{"event": "progress", "step": NaN}').step is None
+    assert parse_line('{"event": NaN, "step": 1}') is None
     assert parse_line('{"event": "progress", "step": 1, "loss": 0.5}').payload["loss"] == 0.5
 
 

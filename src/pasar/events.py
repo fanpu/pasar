@@ -20,25 +20,41 @@ class ParsedEvent:
     payload: dict
 
 
-def _finite_float(text: str) -> float:
-    """A json.loads `parse_float` hook that rejects non-finite results (e.g. from `1e999`)."""
+_NON_FINITE = object()
+
+
+def _finite_float(text: str):
+    """A json.loads `parse_float` hook that marks non-finite results (e.g. from `1e999`)."""
     value = float(text)
-    if not math.isfinite(value):
-        raise ValueError(f"non-finite number: {text}")
-    return value
+    return value if math.isfinite(value) else _NON_FINITE
 
 
-def _reject_constant(name: str) -> float:
-    """A json.loads `parse_constant` hook: reject the literals NaN/Infinity/-Infinity."""
-    raise ValueError(f"non-finite constant: {name}")
+def _non_finite_constant(name: str):
+    """A json.loads `parse_constant` hook for the literals NaN/Infinity/-Infinity."""
+    return _NON_FINITE
+
+
+def _has_non_finite(v) -> bool:
+    if v is _NON_FINITE:
+        return True
+    if isinstance(v, dict):
+        return any(_has_non_finite(x) for x in v.values())
+    if isinstance(v, list):
+        return any(_has_non_finite(x) for x in v)
+    return False
 
 
 def parse_line(line: str) -> ParsedEvent | None:
+    """One event line. A field holding a non-finite number (a diverged run's `NaN` loss) is
+    dropped and the rest of the event kept, so its step still counts."""
     try:
-        obj = json.loads(line, parse_float=_finite_float, parse_constant=_reject_constant)
+        obj = json.loads(line, parse_float=_finite_float, parse_constant=_non_finite_constant)
     except ValueError:
         return None
-    if not isinstance(obj, dict) or obj.get("event") not in KINDS:
+    if not isinstance(obj, dict):
+        return None
+    obj = {k: v for k, v in obj.items() if not _has_non_finite(v)}
+    if obj.get("event") not in KINDS:
         return None
     step = obj.get("step")
     if not isinstance(step, int) or isinstance(step, bool) or not (_INT64_MIN <= step <= _INT64_MAX):
