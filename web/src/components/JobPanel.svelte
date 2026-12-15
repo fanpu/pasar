@@ -5,7 +5,7 @@
   import { mascot } from "../lib/mascot.svelte";
   import { dur, fmtGib, gib, hm, metric } from "../lib/format";
   import { jobColor, JOB_COLORS } from "../lib/colors";
-  import { money, persistLine } from "../lib/cloud";
+  import { consoleName, money, persistLine } from "../lib/cloud";
   import { eventRows } from "../lib/eventlog";
   import { progressSeries } from "../lib/series";
   import JobChip from "./JobChip.svelte";
@@ -491,7 +491,7 @@
             {/each}
           </div>
           {#if cloud.console_url}
-            <a href={cloud.console_url} target="_blank" rel="noopener noreferrer">Modal ↗</a>
+            <a href={cloud.console_url} target="_blank" rel="noopener noreferrer">{consoleName(cloud)} ↗</a>
           {/if}
         </div>
       {/if}

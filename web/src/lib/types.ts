@@ -28,7 +28,7 @@ export interface CloudJob {
   job_cap: number | null;
   // Whose credit this runs on, and which group (if any) its target belongs to; both `null` once
   // the target is no longer configured, like `job_cap`.
-  owner: string | null; group: string | null;
+  owner: string | null; group: string | null; provider: string | null;
   job_spent: number; console_url: string | null;
   needs_more_time: number | null;
   // Why an approved, queued job hasn't launched yet, if the last scheduling pass said.

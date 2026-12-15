@@ -215,6 +215,7 @@ def cloud_view(daemon, job: Job, pace=_UNKNOWN) -> dict | None:
         "job_cap": target.max_job_cost if target is not None else None,
         "owner": target.owner if target is not None else None,
         "group": target.group if target is not None else None,
+        "provider": target.provider if target is not None else None,
         "job_spent": daemon.ledger.job_spent(job.id),
         "console_url": unit.console_url if unit is not None else None,
         # Extra seconds this attempt's own pace (see `pasar.cloud.pace.needs_more_time`) projects

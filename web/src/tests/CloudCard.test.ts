@@ -119,6 +119,13 @@ describe("CloudCard", () => {
     expect(within(row(container, 211)).getByRole("link")).toBe(links[0]);
   });
 
+  it("names the console link after the job's provider", () => {
+    const hf = running.map((j) => ({ ...j, cloud: j.cloud && { ...j.cloud, provider: "hf" } }));
+    render(CloudCard, { cloud: cloudBlock(), jobs: hf, now: NOW });
+    expect(screen.getByRole("link", { name: "Hugging Face ↗" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Modal ↗" })).toBeNull();
+  });
+
   it("hides empty sections", () => {
     const { container } = render(CloudCard, {
       cloud: cloudBlock({ awaiting: [], needs_time: [], recent: [] }),

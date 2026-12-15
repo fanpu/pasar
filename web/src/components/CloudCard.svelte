@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from "../lib/api";
-  import { gpuLabel, money, persistLine, phaseLook, whyBack } from "../lib/cloud";
+  import { consoleName, gpuLabel, money, persistLine, phaseLook, whyBack } from "../lib/cloud";
   import { jobColor } from "../lib/colors";
   import { dur } from "../lib/format";
   import type { CloudBlock, CloudTarget, JobView } from "../lib/types";
@@ -271,7 +271,7 @@
             </div>
             <div class="racts">
               {#if c.console_url}
-                <a class="dash" href={c.console_url} target="_blank" rel="noopener noreferrer">Modal ↗</a>
+                <a class="dash" href={c.console_url} target="_blank" rel="noopener noreferrer">{consoleName(c)} ↗</a>
               {/if}
               {#if flag}
                 <button class="btn small" type="button" aria-label="Give more time… #{job.id} {job.name}"

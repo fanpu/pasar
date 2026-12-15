@@ -24,6 +24,13 @@ export function shortDate(ts: number): string {
 }
 
 /** The GPU row a target offers under `name`, if the target still lists it. */
+const CONSOLE_NAMES: Record<string, string> = { modal: "Modal", hf: "Hugging Face" };
+
+/** Label for the link to a running attempt's page on its provider's site. */
+export function consoleName(c: CloudJob): string {
+  return (c.provider && CONSOLE_NAMES[c.provider]) || c.provider || "Console";
+}
+
 export function gpuOn(target: CloudTarget | null | undefined, name: string): CloudGpu | null {
   return target?.gpus.find((g) => g.name.toLowerCase() === name.toLowerCase()) ?? null;
 }

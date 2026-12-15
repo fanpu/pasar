@@ -72,6 +72,7 @@ export function cloudJob(overrides: Partial<CloudJob> = {}): CloudJob {
     job_cap: 10,
     owner: "First Owner",
     group: "modal",
+    provider: "modal",
     job_spent: 0,
     console_url: null,
     needs_more_time: null,
