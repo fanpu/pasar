@@ -512,9 +512,26 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
         remote.remove_workdir(_remote_workdir(job_id))
         return {"deleted": True}
 
+    def cloud_spend() -> list[dict]:
+        # The usage tracker covers Modal only. Other providers' accounts come from the credit
+        # pasard already read from each provider's own books.
+        rows = []
+        for target in cfg.clouds.values():
+            if target.provider == "modal":
+                continue
+            cached = daemon.cached_credit(target)
+            credit = cached[1] if cached else None
+            used = credit.used if credit else None
+            limit = credit.limit if credit else None
+            rows.append({"name": target.name, "aliases": [], "error": credit is None,
+                         "metered": used, "credits_used": used, "credits_spend_limit": limit,
+                         "billed": max(0.0, used - limit) if credit and limit is not None else None})
+        return rows
+
     _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=True, recorder=cpu_recorder,
                           modal_recorder=modal_recorder, cluster=cluster, snapshot=snapshot,
-                          submit_gpu=submit if daemon.executor is not None else None)
+                          submit_gpu=submit if daemon.executor is not None else None,
+                          cloud_spend=cloud_spend)
     return app
 
 
@@ -632,15 +649,24 @@ def _wait_reasons(held: int, slots: int, limits: list[int],
 
 def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, gpu_dashboard: bool,
                           recorder: CpuRecorder | None, cluster: Cluster | None = None,
-                          modal_recorder: ModalRecorder | None = None, snapshot=None, submit_gpu=None):
+                          modal_recorder: ModalRecorder | None = None, snapshot=None, submit_gpu=None,
+                          cloud_spend=None):
     recorder = CpuRecorder() if recorder is None else recorder
     cluster = Cluster(cfg.cluster) if cluster is None else cluster
     spend = Spend()
 
     @app.get("/api/spend")
     def spend_view():
-        """Modal spend per account from the usage tracker's cache file, or null without one."""
-        return spend.view()
+        """Spend per account: Modal from the usage tracker's cache file, other providers from
+        pasard's credit reads. Null when there are neither."""
+        view = spend.view()
+        extra = cloud_spend() if cloud_spend else []
+        if not extra:
+            return view
+        if view is None:
+            view = {"status": "fresh", "link": None, "month": time.strftime("%Y-%m", time.gmtime()),
+                    "as_of": time.time(), "accounts": [], "projects": []}
+        return {**view, "accounts": view["accounts"] + extra}
 
     @app.get("/api/cpu")
     def cpu_status():

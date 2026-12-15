@@ -413,6 +413,16 @@ def test_cloud_command_says_when_the_providers_own_books_say_credit_is_exhausted
     assert t["budget_exhausted"] is False
 
 
+def test_spend_lists_non_modal_accounts_from_the_providers_own_books(client, cloud_daemon,
+                                                                     monkeypatch):
+    monkeypatch.delenv("PASAR_SPEND_FILE", raising=False)
+    books = Credit(used=12.5, limit=150.0, exhausted=False, cycle_start=0.0, cycle_end=4e9)
+    monkeypatch.setattr(cloud_daemon, "cached_credit", lambda target: (1.0, books))
+    (row,) = client.get("/api/spend").json()["accounts"]
+    assert row["name"] == "fake" and not row["error"]
+    assert (row["credits_used"], row["credits_spend_limit"], row["billed"]) == (12.5, 150.0, 0.0)
+
+
 def _cloud_row(client, capsys):
     code, out = run(client, capsys, "cloud")
     assert code == 0

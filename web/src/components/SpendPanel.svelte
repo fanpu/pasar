@@ -82,7 +82,7 @@
 
 <section class="spend small" aria-label="Spend">
   <div class="head">
-    <h4>{jobs ? "Modal jobs and spend" : "Spend"}{spend.month ? ` · ${spend.month}` : ""}</h4>
+    <h4>{jobs ? "Cloud jobs and spend" : "Spend"}{spend.month ? ` · ${spend.month}` : ""}</h4>
     <span class:warn={stale || spend.status === "unknown"}>
       {#if spend.status === "unknown"}
         tracker data unavailable
