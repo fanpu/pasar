@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import pytest
 
 from pasar.cloud import container as c
-from pasar.cloud import modal_provider
+from pasar.cloud import modal_provider, remote
 from pasar.cloud.base import PersistFile, Phase
 from pasar.cloud.bundle import EnvSpec
 from pasar.cloud.modal_provider import HANDLE_TAG, ModalProvider
@@ -1013,7 +1013,7 @@ def test_close_spends_one_join_budget_on_every_watcher_not_one_each(provider, tm
     those out in turn stalls a systemd stop until it turns into a SIGKILL — which is itself how
     a sandbox is orphaned."""
     p, sdk = provider
-    monkeypatch.setattr(modal_provider, "JOIN_TIMEOUT", 0.3)
+    monkeypatch.setattr(remote, "JOIN_TIMEOUT", 0.3)
     gate = threading.Event()
     real_create = sdk.Sandbox.create
 
