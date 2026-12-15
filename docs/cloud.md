@@ -672,6 +672,7 @@ provider = "hf"
 profile = "your-token"        # a token name from `hf auth list`; unset, the default token
 # namespace = "your-org"      # whose Jobs, bucket and credit; unset, the token's own user
 budget = { daily = 20.0 }
+# starting_credit = 150.0     # prepaid credit you started with; the spend panel shows spent of this
 # base_image = "ghcr.io/astral-sh/uv:python3.12-bookworm"   # the default
 # volumes = { "/data" = "datasets/org/name" }   # a Hub dataset, model, space or bucket
 ```

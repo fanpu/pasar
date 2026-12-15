@@ -313,3 +313,12 @@ def test_credit_is_the_prepaid_balance(hf):
     p, _ = hf
     credit = p.credit()
     assert credit.limit == 12.5 and credit.used == 0.0 and not credit.exhausted
+
+
+def test_credit_counts_spend_against_the_starting_credit(hf):
+    p, _ = hf
+    p.target.starting_credit = 150.0
+    credit = p.credit()
+    assert (credit.used, credit.limit) == (137.5, 150.0)
+    p.target.starting_credit = 10.0  # topped up past it: fall back to the bare balance
+    assert (p.credit().used, p.credit().limit) == (0.0, 12.5)

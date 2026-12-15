@@ -472,9 +472,11 @@ class HFProvider(RemoteProvider):
         return sorted(out, key=lambda r: r.hourly_rate)
 
     def credit(self) -> Credit | None:
-        """The prepaid balance, as a limit with nothing used against it yet. pasar's ledger is
-        then subtracted from it a second time (`group.credit_budget`), which undercounts what is
-        left — the safe direction. A postpaid account has no balance that bounds it: None."""
+        """The prepaid balance, read against the target's `starting_credit`: used is what has
+        gone since, the limit the starting credit. Without one (or after a top-up past it), the
+        balance is the limit with nothing used, and pasar's ledger is then subtracted from it a
+        second time (`group.credit_budget`), which undercounts what is left — the safe
+        direction. A postpaid account has no balance that bounds it: None."""
         try:
             info = self.api.get_credits(namespace=self.target.namespace or None)
         except Exception:
@@ -486,7 +488,9 @@ class HFProvider(RemoteProvider):
         now = dt.datetime.fromtimestamp(self.clock(), dt.UTC)
         start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         end = (start + dt.timedelta(days=32)).replace(day=1)
-        return Credit(used=0.0, limit=balance, exhausted=balance <= 0,
+        start_credit = self.target.starting_credit
+        used, limit = (start_credit - balance, start_credit) if start_credit >= balance else (0.0, balance)
+        return Credit(used=used, limit=limit, exhausted=balance <= 0,
                       cycle_start=start.timestamp(), cycle_end=end.timestamp())
 
     def upload(self, paths: list[str], key: str) -> str:

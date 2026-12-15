@@ -28,6 +28,9 @@ class CloudTarget:
     # Hugging Face only: the user or organization whose Jobs, bucket and credits this target
     # uses. Empty means the account the token belongs to.
     namespace: str = ""
+    # Hugging Face only: the prepaid credit the account started with, so spend can be shown as
+    # this less the balance. 0 means unknown, and the balance alone is shown as what is left.
+    starting_credit: float = 0.0
     owner: str = ""
     group: str = ""
     max_running: int = 2
@@ -63,7 +66,7 @@ def _cloud_target(name: str, raw: dict) -> CloudTarget:
     known_keys = {"budget", "provider", "profile", "owner", "group", "max_running",
                   "timeout_factor", "max_runtime", "approval_ttl", "env_passthrough", "volumes",
                   "bundle_max", "data_max", "base_image", "rates", "probe_past_budget",
-                  "max_job_cost", "credits_only", "namespace"}
+                  "max_job_cost", "credits_only", "namespace", "starting_credit"}
     unknown = sorted(set(raw) - known_keys)
     if unknown:
         raise ValueError(f"unknown config keys in cloud target {name!r}: {', '.join(unknown)}")
@@ -106,6 +109,7 @@ def _cloud_target(name: str, raw: dict) -> CloudTarget:
         monthly_budget=monthly_budget,
         profile=raw.get("profile", ""),
         namespace=raw.get("namespace", ""),
+        starting_credit=float(raw.get("starting_credit", 0.0)),
         # A Modal username already says whose credit this is, which is all `owner` is for; asking
         # for a second, hand-written name only invites one that drifts out of date.
         owner=raw.get("owner") or raw.get("profile") or name,
