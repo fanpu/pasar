@@ -524,10 +524,11 @@ out of free credit: `failed` rather than paused, since approving it again would 
 **awaiting**, not a launch), `moved` (a group job that has never run was moved to another account
 of its group before its first launch; back to **awaiting**, and an approval it had not used is
 dropped: see [Running from several accounts](#running-from-several-accounts)), `target_gone` (the job's target is no longer configured, or its
-provider could not be set up: `failed` if it was running, since its sandbox may still be billing at
-the provider; if it was only waiting, `cancelled` when the target is gone from the config, but left
-where it is — awaiting or queued, unable to be approved or launched — when only its provider
-failed, unless it is a group job that has never run and another account of its group can take it,
+provider could not be set up. When the target is gone from the config, a running job is `failed`,
+since its sandbox may still be billing at the provider, and a waiting one is `cancelled`. When only
+its provider failed, a running job is left running, unwatched, and picked up again by a restart
+with the provider back; a waiting one is left where it is — awaiting or queued, unable to be
+approved or launched — unless it is a group job that has never run and another account of its group can take it,
 in which case it is `moved`), `rejected` and `approval_expired` (never approved, or approved too late). A failure while
 packaging, pricing or launching an attempt — a build failure, no capacity, a bad bundle — is
 `launch_error`, the same reason a local job's launch failure gets; there is no separate

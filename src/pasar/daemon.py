@@ -1277,12 +1277,33 @@ class Daemon:
                                   summary="cancelled before it started")
             # A paused job's checkpoint is still at the provider: cancelled, it is results now.
             self._cloud_ended(job, State.CANCELLED)
+        elif (self._is_cloud(job) and job.spec.target in self.cfg.clouds
+              and job.spec.target not in self.executors):
+            self._cancel_unreachable(job)
         else:
             self.store.update_job(job_id, state=State.STOPPING, stop_requested="cancel")
             if job.state == State.RUNNING:
                 self._executor(job).stop(self.store.current_attempt(job_id).unit)
         self.changed()
         return self.job(job_id)
+
+    def _cancel_unreachable(self, job: Job) -> None:
+        """Cancel a job `_drop_unreachable` left running for want of its provider. Nothing here
+        can stop its sandbox, so the attempt is closed as cancelled now and its spend settled at
+        the approved rate for the time it has run; the summary says to end it at the provider."""
+        now = self.clock()
+        why, fix = self._unreachable(job.spec.target)
+        summary = (f"cancelled while {why}, so its attempt could not be stopped from here; it "
+                   f"may still be running and billing at the provider — end it there")
+        att = self.store.current_attempt(job.id)
+        if att is not None and att.end_time is None:
+            self.store.update_attempt(job.id, att.n, end_time=now, end_kind=EndKind.CANCELLED,
+                                      reason="cancelled", summary=summary)
+            self._settle_spend(job, att, now)
+        self.store.update_job(job.id, state=State.CANCELLED, reason="cancelled",
+                              summary=summary, stop_requested=None)
+        self._stranded.discard(job.id)
+        self._cloud_ended(job, State.CANCELLED)
 
     def set_bid(self, job_id: int, bid: int | None = None, preempt: bool | None = None) -> Job:
         """Change a job's bid and/or whether it may preempt lower-bid jobs."""
@@ -1827,11 +1848,15 @@ class Daemon:
 
     def _drop_unreachable(self, now: float) -> None:
         """Settle jobs on a target this pasard cannot reach — one removed from the config, or one
-        whose provider could not be set up. Without this a running job stays running forever,
-        its attempt never ends (so the budget stays committed to a target nothing can spend on),
-        and the poll raises every tick where only the log sees it. A running job is failed
-        rather than quietly closed: its sandbox may well still be alive, nothing here can end
-        it, and somebody has to go and look.
+        whose provider could not be set up. A running job of a target removed from the config
+        is failed rather than quietly closed: its sandbox may well still be alive, nothing here
+        can end it, and somebody has to go and look. Its ledger row keeps the cap it reserved,
+        because nothing here can say when that sandbox stopped.
+
+        A running job whose target is still configured is left running and said so once: its
+        sandbox is most likely still working, and a restart with the provider back picks it up
+        again (`reconcile`). Failing it here lost every running job of a target to a redeploy
+        that briefly lacked its provider's package, and its sandbox along with it.
 
         A waiting job of a target removed from the config is cancelled: nothing would ever
         approve or expire it. One whose target is still configured, and only its provider
@@ -1845,6 +1870,15 @@ class Daemon:
                 continue
             att = self.store.current_attempt(job.id)
             why, fix = self._unreachable(job.spec.target)
+            if job.spec.target in self.cfg.clouds:
+                if job.id not in self._stranded:
+                    self._stranded.add(job.id)
+                    self.store.add_machine_event(
+                        now, "target_gone",
+                        f"job {job.id} runs on {job.spec.target} and {why}; it is left "
+                        f"{job.state}, unwatched and possibly still billing, until its provider "
+                        f"is back and picks it up again — {fix}")
+                continue
             summary = (f"{why}, so this attempt cannot be followed; it may still be running and "
                        f"billing at the provider — end it there, and {fix}")
             if att is not None and att.end_time is None:
@@ -2121,7 +2155,10 @@ class Daemon:
         reason to let an attempt bill past the time somebody approved."""
         for job in self.store.list_jobs([State.RUNNING]):
             target = self.cfg.clouds.get(job.spec.target)
-            if not self._is_cloud(job) or job.stop_requested or target is None:
+            if (not self._is_cloud(job) or job.stop_requested or target is None
+                    or job.spec.target not in self.executors):
+                # No provider, nothing to stop it with: once it is back, the first tick pauses
+                # an attempt that ran past its approval meanwhile.
                 continue
             att = self.store.current_attempt(job.id)
             if att is None:
@@ -2169,6 +2206,8 @@ class Daemon:
         for job in self.store.list_jobs(ACTIVE):
             if not self._is_cloud(job) and self.executor is None:
                 continue
+            if self._is_cloud(job) and job.spec.target not in self.executors:
+                continue  # left running by `_drop_unreachable` until its provider is back
             try:
                 att = self.store.current_attempt(job.id)
                 self._read_events(job, att)

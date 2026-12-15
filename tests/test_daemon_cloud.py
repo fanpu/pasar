@@ -984,11 +984,52 @@ def test_a_target_with_no_provider_says_so_rather_than_calling_itself_unconfigur
     after = without_its_provider(tmp_path, clock, executor, probe)
     after.tick()
 
-    running = after.job(job_id)
-    assert running.state == State.FAILED and "could not be set up" in running.summary
-    assert "~/.modal.toml" in running.summary and "restart pasard" in running.summary
     [event] = [e["text"] for e in after.store.machine_events() if e["kind"] == "target_gone"]
     assert "could not be set up" in event and "no longer configured" not in event
+    assert "~/.modal.toml" in event and "restart pasard" in event
+
+
+def test_a_running_job_survives_a_restart_that_briefly_lacked_its_provider(
+        make_cloud, repo, tmp_path, clock, executor, probe):
+    # A redeploy without the provider's package, then one with it: the sandbox kept running
+    # throughout, so the job must still be followed, not failed and charged its cap.
+    daemon, provider = make_cloud()
+    job_id = start(daemon, repo)
+    handle = handle_of(daemon, job_id)
+    after = without_its_provider(tmp_path, clock, executor, probe)
+    after.reconcile()
+    clock.advance(60)
+    after.tick()
+    after.tick()
+    assert after.job(job_id).state == State.RUNNING
+    assert after.store.current_attempt(job_id).end_time is None
+    events = [e for e in after.store.machine_events() if e["kind"] == "target_gone"]
+    assert len(events) == 1 and "left running" in events[0]["text"]
+
+    back, _ = make_cloud(provider)
+    back.reconcile()
+    back.tick()
+    assert back.job(job_id).state == State.RUNNING
+    assert provider.terminated == []
+    provider.finish(handle, 0)
+    back.tick()
+    assert back.job(job_id).state == State.COMPLETED
+
+
+def test_cancelling_a_job_left_running_without_its_provider_settles_its_run_time(
+        make_cloud, repo, tmp_path, clock, executor, probe):
+    daemon, _ = make_cloud()
+    job_id = start(daemon, repo)
+    [row] = daemon.store.cloud_spend_of_job(job_id)
+    rate = daemon.store.approvals(job_id)[0]["hourly_rate"]
+    after = without_its_provider(tmp_path, clock, executor, probe)
+    after.tick()
+    clock.advance(180)
+    job = after.cancel(job_id)
+    assert job.state == State.CANCELLED and "end it there" in job.summary
+    assert after.store.current_attempt(job_id).end_kind == EndKind.CANCELLED
+    [row] = after.store.cloud_spend_of_job(job_id)
+    assert row["billed"] == pytest.approx(rate * 180 / 3600)
 
 
 def test_a_waiting_job_is_left_waiting_when_only_its_provider_failed(
