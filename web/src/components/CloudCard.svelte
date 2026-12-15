@@ -68,10 +68,16 @@
     return `${buys}est ${money(c.estimated_cost)} · up to ${money(c.max_cost)}`;
   }
 
+  // pasar's ledger sees only jobs this machine launched; the provider's own figure also counts
+  // other machines and tools on the same account. The larger is what the budget gate uses.
+  function monthSpent(t: CloudTarget): number {
+    return Math.max(t.spent_month, t.credit_used ?? 0);
+  }
+
   // Every account's spend together, for the row under theirs; only worth a row with two or more.
   const total = $derived(cloud.targets.length < 2 ? null : {
     today: cloud.targets.reduce((sum, t) => sum + t.spent_today, 0),
-    month: cloud.targets.reduce((sum, t) => sum + t.spent_month, 0),
+    month: cloud.targets.reduce((sum, t) => sum + monthSpent(t), 0),
     budget: cloud.targets.reduce((sum, t) => sum + t.monthly_budget, 0),
   });
 
@@ -169,10 +175,10 @@
               <ProviderIcon provider={t.provider} />{targetLine(t)}
             </span>
             <div class="cloud-budget">
-              <div class="lbl"><span>this month</span><span>{money(t.spent_month)} / {money(t.monthly_budget)}</span></div>
+              <div class="lbl"><span>this month</span><span>{money(monthSpent(t))} / {money(t.monthly_budget)}</span></div>
               <div class="bar" role="meter" aria-label="{t.name} this month" aria-valuemin="0"
-                aria-valuemax={t.monthly_budget} aria-valuenow={t.spent_month}>
-                <i style="width: {pct(t.spent_month, t.monthly_budget)}%"></i>
+                aria-valuemax={t.monthly_budget} aria-valuenow={monthSpent(t)}>
+                <i style="width: {pct(monthSpent(t), t.monthly_budget)}%"></i>
               </div>
             </div>
           </div>

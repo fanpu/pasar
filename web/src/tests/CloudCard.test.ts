@@ -48,6 +48,17 @@ describe("CloudCard", () => {
     expect(bar.querySelector("i")!.getAttribute("style")).toContain("width: 25");
   });
 
+  it("counts the provider's own spend when it exceeds what this machine launched", () => {
+    const targets = [
+      cloudTarget({ name: "modal-a", spent_month: 0, credit_used: 28.35, monthly_budget: 30 }),
+      cloudTarget({ name: "hf", spent_month: 2, credit_used: 1, monthly_budget: 150 }),
+    ];
+    render(CloudCard, { cloud: cloudBlock({ targets }), jobs: running, now: NOW });
+    expect(screen.getByText("$28.35 / $30.00")).toBeInTheDocument();
+    expect(screen.getByText("$2.00 / $150.00")).toBeInTheDocument();
+    expect(screen.getByText("$30.35 / $180.00")).toBeInTheDocument();
+  });
+
   it("leaves the total out when there is only one account", () => {
     render(CloudCard, { cloud: cloudBlock(), jobs: running, now: NOW });
     expect(screen.queryByText(/all accounts/)).toBeNull();
