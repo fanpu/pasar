@@ -1006,7 +1006,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> i
                 return e.exit_code
             return EX_USAGE if isinstance(e, ValueError) else EX_UNAVAILABLE
     try:
-        client = client or httpx.Client(base_url=base_url(), timeout=30)
+        client = client or httpx.Client(base_url=base_url(), timeout=30, follow_redirects=True)
         return run(args, client)
     except SystemExit as e:
         return int(e.code or 0)
