@@ -370,6 +370,21 @@ describe("ApproveDialog", () => {
     await waitFor(() => expect(api.approve).toHaveBeenLastCalledWith(job.id, true, job.cloud.target, 6.95));
   });
 
+  it("approves a capped job at its own --max-cost, and raises only once the field is edited", async () => {
+    // Job 53: --max-cost 2 at $5/h buys 24m of a 30m window.
+    vi.mocked(api.approve).mockResolvedValue(awaitingFresh);
+    const job = { ...awaitingFresh, cloud: { ...awaitingFresh.cloud!, user_capped: true, max_cost: 2, job_cap: 10, job_spent: 0, approved_seconds: 1440, full_seconds: 1800 } };
+    render(ApproveDialog, { props: { job, target: cloudTarget(), onclose: () => {} } });
+    expect(screen.getByRole("spinbutton")).toHaveValue(2);
+    expect(screen.getByText(/raise to \$2\.50 for the full 30m/)).toBeInTheDocument();
+    const approve = screen.getByRole("button", { name: "Approve · up to $2.00" });
+    await fireEvent.input(screen.getByRole("spinbutton"), { target: { value: "2.5" } });
+    expect(screen.getByRole("button", { name: "Raise to $2.50 · approve" })).toBe(approve);
+    await fireEvent.input(screen.getByRole("spinbutton"), { target: { value: "2" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Approve · up to $2.00" }));
+    await waitFor(() => expect(api.approve).toHaveBeenCalledWith(job.id, false, job.cloud.target));
+  });
+
   it("names the submitter's own --max-cost when that is what shortens the run", () => {
     const capped = { ...awaitingFresh, cloud: { ...awaitingFresh.cloud!, user_capped: true, approved_seconds: 3600, full_seconds: 10800 } };
     render(ApproveDialog, { props: { job: capped, target: cloudTarget(), onclose: () => {} } });

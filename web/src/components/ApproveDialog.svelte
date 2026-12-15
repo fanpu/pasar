@@ -45,7 +45,21 @@
     need = Math.ceil(need * 100) / 100;
     return Math.max(c.max_cost, raiseMax === null ? need : Math.min(need, Math.floor(raiseMax * 100) / 100));
   });
-  const raiseTo = $derived(edited ?? suggested);
+  // A first approval approves at the submitter's own --max-cost unless the field is edited: the
+  // raise is offered beside it, not made for them. Prefilled only where it is needed to go on
+  // at all: an extension, or once the server has said the current figure is too little.
+  const prefilled = $derived(extend || serverNeeds !== null);
+  const raiseTo = $derived(edited ?? (prefilled ? suggested : c.max_cost));
+  const hint = $derived(!prefilled && edited === null && suggested !== null && c.max_cost !== null
+    && suggested > c.max_cost + 0.005 ? suggested : null);
+  // `suggested` stops at what the job cap allows, which may buy less than the full window.
+  const hintText = $derived.by(() => {
+    if (hint === null) return "";
+    const full = c.full_seconds !== null && c.approved_seconds && c.max_cost !== null
+      ? Math.ceil((c.max_cost * c.full_seconds) / c.approved_seconds * 100) / 100 : null;
+    if (full !== null && hint < full - 0.005) return `raise to ${money(hint)}, the most the job cap allows`;
+    return `raise to ${money(hint)} for the full ${c.full_seconds === null ? "run time" : dur(c.full_seconds)}`;
+  });
   const raise = $derived.by(() => {
     if (!raiseShown || raiseTo === null || c.max_cost === null || !(raiseTo > c.max_cost + 0.005)) return null;
     return raiseMax === null ? raiseTo : Math.min(raiseTo, raiseMax);
@@ -154,7 +168,8 @@
     <label class="raise">
       Raise this job's --max-cost to $<input type="number" step="0.01" min={c.max_cost} max={raiseMax}
         value={raiseTo} oninput={(e) => { const v = parseFloat(e.currentTarget.value); edited = Number.isFinite(v) ? v : null; }} />
-      {#if raiseMax !== null}<span class="dim">(the job cap allows up to {money(raiseMax)})</span>{/if}
+      {#if hint !== null}<span class="dim">({hintText})</span>
+      {:else if raiseMax !== null}<span class="dim">(the job cap allows up to {money(raiseMax)})</span>{/if}
     </label>
   {/if}
 
