@@ -15,7 +15,7 @@ def client_for(daemon):
 
 
 def submit(client, tmp_path, **kw):
-    body = {"command": "python train.py", "time": "1h", "cwd": str(tmp_path), **kw}
+    body = {"command": "python train.py", "time": "1h", "cwd": str(tmp_path), "note": "t", **kw}
     return client.post("/api/jobs", json=body).json()
 
 

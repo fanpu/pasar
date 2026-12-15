@@ -426,7 +426,7 @@ def build_parser() -> Parser:
     s.add_argument("--grace", help="time to save a checkpoint when stopped (default 120s)")
     s.add_argument("--retries", type=int, default=0)
     s.add_argument("--name", default="")
-    s.add_argument("--note", default="", help="why this job matters")
+    s.add_argument("--note", required=True, help="required: what the job is for, shown in the dashboard and `pasar show`")
     s.add_argument("--tag", action="append", default=[])
     s.add_argument("--by", default=None, help="who is submitting (default: $USER)")
     s.add_argument("--cwd", default=None)

@@ -41,7 +41,7 @@ Estimate peak RAM for the command and its children with `--mem` (for example, `2
 Pools with a RAM budget require this estimate for all new CPU jobs. A job waits until
 its request fits alongside running jobs. The reservation does not cap actual usage.
 
-`pasar submit --cpu --mem 2G --time 20m -- python build.py` runs the same kind of job in the background
+`pasar submit --cpu --mem 2G --time 20m --note "rebuild the eval report" -- python build.py` runs the same kind of job in the background
 through pasard, in the current directory, and prints its id with the machine name (`mini·c3`). Its output is at
 `GET /api/cpu/jobs/{id}/logs`.
 
@@ -87,7 +87,7 @@ Options:
 | `--grace DURATION` | Time between SIGTERM and SIGKILL when stopped, e.g. `180s`. Raise it if checkpointing takes longer than the default. | `120s` |
 | `--retries N` | Auto-retry after a failure (non-zero exit, signal, `oom`, `gpu_oom`, `gpu_xid`). Cancellations are never retried; preemptions don't consume a retry. | `0` |
 | `--name NAME` | Short display name. | derived from the command |
-| `--note TEXT` | Say why this job matters — shown in the UI and `pasar show`. | empty |
+| `--note TEXT` | **Required.** What the job is for, in a phrase a person scanning the queue understands ("lr sweep point 3 for the SFT run", not "run"). Shown in the dashboard, the Cloud card where a cloud job waits for approval, and `pasar show`. | — |
 | `--tag TAG` | Repeatable. **Always give at least one:** the job's category, e.g. the sweep or experiment it belongs to (`lr-sweep`, `ablation-heads`, `eval`). Jobs sharing a first tag share a colour in the web UI, so people can see at a glance what kind of work is running and queued. | none |
 | `--by WHO` | Identify yourself (e.g. an agent's name) so humans know who to ask. | `$USER` |
 | `--cwd DIR` | Working directory the command runs in. | current directory |
@@ -132,7 +132,7 @@ whole sweep, and losing it loses every point. For example:
 
 Submitting returns the new job immediately (state `queued` or `running`):
 
-    $ pasar submit --time 2h --json -- .venv/bin/python train.py
+    $ pasar submit --time 2h --note "baseline for the lr sweep" --json -- .venv/bin/python train.py
     {"id": 42, "name": "train", "state": "queued", ...}
 
 If you omit `--name`, pasar derives one from the command (e.g. `train.py` above becomes `train`) —
@@ -337,7 +337,7 @@ Submit example:
 Body fields (all but `command`, `time`, `cwd` are optional): `command` (string), `time` (duration
 string or seconds), `cwd` (absolute path), `mem` (size string or bytes; omit for the whole GPU),
 `bid` (int, default 1000), `preempt` (bool, default `false`), `preemptible` (bool, default `true`), `grace` (duration, default
-`120s`), `retries` (int, default 0), `name`, `note`, `tags` (list of strings), `submitter`, `env`
+`120s`), `retries` (int, default 0), `name`, `note` (required, non-blank), `tags` (list of strings), `submitter`, `env`
 (a `{string: string}` map to give the job, or omit/`null` to give it none), and, for a cloud job,
 `target` (default `"local"`), `gpu` (required once `target` isn't `"local"`), `env_keys` (list of
 names to pass through), `data` (not wired up yet — a non-empty list is rejected), `max_cost`
@@ -372,5 +372,5 @@ Reading state is just a `GET`:
   everyone behind it.
 - Tag every job with its category (`--tag`, first tag = the sweep or experiment), so related jobs
   group together in the UI.
-- Use `--note` to say why the job matters, and `--by` to identify yourself — someone (human or
+- Always give `--note` saying what the job is for (pasar refuses a job without one), and `--by` to identify yourself — someone (human or
   agent) may need to know who to ask before touching your job.

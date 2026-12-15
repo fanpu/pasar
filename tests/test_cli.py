@@ -27,7 +27,7 @@ def run(client, capsys, *argv):
 def test_submit_json_and_ls(client, capsys, daemon, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HF_TOKEN", "secret")
-    code, out = run(client, capsys, "submit", "--time", "2h", "--mem", "24G", "--bid", "1200",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "2h", "--mem", "24G", "--bid", "1200",
                     "--tag", "sft", "--by", "agent-3", "--json", "--", ".venv/bin/python",
                     "train.py", "--lr", "3e-5")
     assert code == 0
@@ -45,7 +45,7 @@ def test_submit_json_and_ls(client, capsys, daemon, tmp_path, monkeypatch):
 def test_submit_no_env_captures_nothing(client, capsys, daemon, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HF_TOKEN", "secret")
-    code, out = run(client, capsys, "submit", "--time", "1h", "--no-env", "--json", "--",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "1h", "--no-env", "--json", "--",
                     "python", "a.py")
     assert code == 0
     job = json.loads(out.out)
@@ -54,13 +54,13 @@ def test_submit_no_env_captures_nothing(client, capsys, daemon, tmp_path, monkey
 
 
 def test_submit_requires_time(client, capsys):
-    code, _ = run(client, capsys, "submit", "--", "python", "a.py")
+    code, _ = run(client, capsys, "submit", "--note", "t", "--", "python", "a.py")
     assert code == 64
 
 
 def test_cancel_bid_show(client, capsys, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    run(client, capsys, "submit", "--time", "1h", "--", "python a.py")
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--", "python a.py")
     code, out = run(client, capsys, "bid", "1", "1500", "--json")
     assert json.loads(out.out)["bid"] == 1500
     code, out = run(client, capsys, "show", "1")
@@ -77,7 +77,7 @@ def test_show_prints_attempt_count_not_raw_list(client, capsys, daemon, tmp_path
     # GET /api/jobs/{id} embeds `attempts` as a list of attempt views (unlike the summary
     # views used elsewhere, where it's a count); `show` must print the count, not the list.
     monkeypatch.chdir(tmp_path)
-    run(client, capsys, "submit", "--time", "1h", "--", "python", "a.py")
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--", "python", "a.py")
     daemon.tick()
     code, out = run(client, capsys, "show", "1")
     assert code == 0
@@ -94,7 +94,7 @@ def test_wait_codes():
 
 def test_wait_returns_job_outcome(client, capsys, daemon, executor, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    run(client, capsys, "submit", "--time", "1h", "--", "python a.py")
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--", "python a.py")
     daemon.tick()
     executor.exit("pasar-job-1-1", code=1)
     daemon.tick()
@@ -106,7 +106,7 @@ def test_wait_returns_job_outcome(client, capsys, daemon, executor, tmp_path, mo
 
 def test_logs_and_status(client, capsys, daemon, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    run(client, capsys, "submit", "--time", "1h", "--", "python a.py")
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--", "python a.py")
     daemon.tick()
     code, out = run(client, capsys, "logs", "1")
     assert code == 0 and "attempt 1" in out.out
@@ -202,7 +202,7 @@ def test_call_passes_through_plain_string_detail():
 
 def test_ls_and_show_mark_progress_based_times(client, capsys, daemon, clock, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    run(client, capsys, "submit", "--time", "10m", "--", "python", "a.py")
+    run(client, capsys, "submit", "--note", "t", "--time", "10m", "--", "python", "a.py")
     daemon.tick()
     clock.advance(720)
     (daemon.job_dir(1) / "events.jsonl").write_text('{"event":"progress","step":1000,"total_steps":5000}\n')
@@ -216,7 +216,7 @@ def test_ls_and_show_mark_progress_based_times(client, capsys, daemon, clock, tm
 
 def test_preempt_flag_on_submit_bid_and_restart(client, capsys, daemon, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    run(client, capsys, "submit", "--time", "1h", "--preempt", "--", "python", "a.py")
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--preempt", "--", "python", "a.py")
     assert daemon.job(1).spec.preempt and daemon.job(1).spec.preemptible
     _, out = run(client, capsys, "show", "1")
     assert "1000 (may preempt lower bids)" in out.out
@@ -234,21 +234,21 @@ def test_preempt_flag_on_submit_bid_and_restart(client, capsys, daemon, tmp_path
 
 def test_non_preemptible_flag(client, capsys, daemon, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    run(client, capsys, "submit", "--time", "1h", "--non-preemptible", "--", "python", "a.py")
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--non-preemptible", "--", "python", "a.py")
     assert not daemon.job(1).spec.preemptible and not daemon.job(1).spec.preempt
 
 
 def test_cli_has_no_approve_command(client, capsys):
     code, out = run(client, capsys, "--help")
     assert "approve" not in out.out
-    code, out = run(client, capsys, "submit", "--help")
+    code, out = run(client, capsys, "submit", "--note", "t", "--help")
     assert code == 0 and "approve" not in out.out
 
 
 def test_submit_on_cloud_prints_cost_and_where_to_approve(client, capsys, cloud_daemon,
                                                            cloud_cwd, monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100",
                     "--", "python", "-c", "pass")
     assert code == 0
     assert "awaiting" in out.out
@@ -262,7 +262,7 @@ def test_submit_on_cloud_names_whose_account_it_is_on(client, capsys, cloud_daem
                                                        monkeypatch):
     cloud_daemon.cfg.clouds["fake"] = replace(cloud_daemon.cfg.clouds["fake"], owner="alice")
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100",
                     "--", "python", "-c", "pass")
     assert code == 0
     assert "on fake (alice's account)" in out.out.splitlines()[0]
@@ -271,24 +271,24 @@ def test_submit_on_cloud_names_whose_account_it_is_on(client, capsys, cloud_daem
 def test_submit_on_cloud_rejects_mem_and_requires_gpu(client, capsys, cloud_daemon, cloud_cwd,
                                                        monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--mem", "24G",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--mem", "24G",
                     "--gpu", "H100", "--", "python", "-c", "pass")
     assert code == 70 and "--mem" in out.err
-    code, out = run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--",
                     "python", "-c", "pass")
     assert code == 70 and "gpu" in out.err
 
 
 def test_submit_on_cloud_rejects_data(client, capsys, cloud_daemon, cloud_cwd, monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100",
                     "--data", "dataset/", "--", "python", "-c", "pass")
     assert code == 70 and "provider work" in out.err
 
 
 def test_ls_shows_cloud_cost(client, capsys, cloud_daemon, cloud_cwd, monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
     code, out = run(client, capsys, "ls")
     assert code == 0 and "awaiting" in out.out and "H100" in out.out and "$" in out.out
@@ -298,7 +298,7 @@ def test_ls_names_the_account_owner_next_to_the_cost(client, capsys, cloud_daemo
                                                       monkeypatch):
     cloud_daemon.cfg.clouds["fake"] = replace(cloud_daemon.cfg.clouds["fake"], owner="alice")
     monkeypatch.chdir(cloud_cwd)
-    run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
     code, out = run(client, capsys, "ls")
     assert code == 0 and "alice" in out.out
@@ -308,7 +308,7 @@ def test_show_names_the_account_owner_on_the_cloud_line(client, capsys, cloud_da
                                                          monkeypatch):
     cloud_daemon.cfg.clouds["fake"] = replace(cloud_daemon.cfg.clouds["fake"], owner="alice")
     monkeypatch.chdir(cloud_cwd)
-    run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
     code, out = run(client, capsys, "show", "1")
     assert code == 0 and "fake (alice's account) · H100" in out.out
@@ -317,7 +317,7 @@ def test_show_names_the_account_owner_on_the_cloud_line(client, capsys, cloud_da
 def test_restart_of_a_cloud_job_gives_the_equivalent_submit_command(client, capsys, cloud_daemon,
                                                                      cloud_cwd, monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
     run(client, capsys, "cancel", "1")
     code, out = run(client, capsys, "restart", "1")
@@ -328,7 +328,7 @@ def test_restart_of_a_cloud_job_gives_the_equivalent_submit_command(client, caps
 def test_wait_keeps_waiting_through_awaiting(client, capsys, cloud_daemon, cloud_cwd,
                                              monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
     code, out = run(client, capsys, "wait", "1", "--timeout", "0")
     assert code == 4  # still waiting on approval when the timeout hits, not treated as done
@@ -338,7 +338,7 @@ def test_wait_keeps_waiting_through_awaiting(client, capsys, cloud_daemon, cloud
 def test_submit_on_cloud_refused_when_estimate_exceeds_max_cost(client, capsys, cloud_daemon,
                                                                  cloud_cwd, monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100",
                     "--max-cost", "2", "--", "python", "-c", "pass")
     assert code == 70
     assert "$5.28" in out.err and "$2.00" in out.err
@@ -347,7 +347,7 @@ def test_submit_on_cloud_refused_when_estimate_exceeds_max_cost(client, capsys, 
 def test_submit_on_cloud_notes_the_users_cap_when_it_binds(client, capsys, cloud_daemon,
                                                             cloud_cwd, monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100",
                     "--max-cost", "6", "--", "python", "-c", "pass")
     assert code == 0
     assert "capped at $6.00 (your --max-cost)" in out.out
@@ -356,14 +356,14 @@ def test_submit_on_cloud_notes_the_users_cap_when_it_binds(client, capsys, cloud
 def test_show_says_how_much_run_time_a_cap_costs(client, capsys, cloud_daemon, cloud_cwd,
                                                  monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100",
                     "--max-cost", "6", "--", "python", "-c", "pass")
     assert code == 0 and "paused after 1h08m instead of 1h30m" in out.out
     code, out = run(client, capsys, "show", "1")
     assert code == 0
     assert "1h08m of run time (your --max-cost cuts it from 1h30m)" in out.out
     # and an uncapped job just says what it bought, with nothing cut from it
-    run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
     code, out = run(client, capsys, "show", "2")
     assert code == 0 and "1h30m of run time" in out.out and "cuts it" not in out.out
@@ -374,7 +374,7 @@ def test_cloud_command_text_and_json(client, capsys, cloud_daemon, cloud_cwd, mo
     code, out = run(client, capsys, "cloud")
     assert code == 0 and "fake" in out.out and "nothing awaiting approval" in out.out
     assert "nothing running past its approved pace" in out.out
-    run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
     code, out = run(client, capsys, "cloud", "--json")
     assert code == 0
@@ -526,7 +526,7 @@ def test_cloud_command_rates_column_shows_only_what_adds_to_a_gpus_price(
 def test_show_and_cloud_surface_a_job_that_needs_more_time(client, capsys, cloud_daemon,
                                                             cloud_cwd, monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "10m", "--on", "fake", "--gpu", "H100",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "10m", "--on", "fake", "--gpu", "H100",
                     "--", "python", "-c", "pass")
     assert code == 0
     job_id = cloud_daemon.job(1).id
@@ -559,7 +559,7 @@ def _run_cloud_job_to_completion(client, capsys, cloud_daemon, cloud_provider, c
     id. Mirrors `start`/`finish` in test_daemon_cloud.py, but through the HTTP surface `pull`'s
     own CLI and API tests exercise."""
     monkeypatch.chdir(cloud_cwd)
-    run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
     job_id = cloud_daemon.job(1).id
     cloud_daemon.approve(job_id)
@@ -632,7 +632,7 @@ def test_pull_reports_nothing_to_pull_and_exits_zero(client, capsys, cloud_daemo
 def test_pull_refuses_a_job_that_is_still_running(client, capsys, cloud_daemon, cloud_provider,
                                                   cloud_cwd, monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
     job_id = cloud_daemon.job(1).id
     cloud_daemon.approve(job_id)
@@ -646,7 +646,7 @@ def test_pull_refuses_a_job_that_is_still_running(client, capsys, cloud_daemon, 
 
 def test_pull_refuses_a_local_job(client, capsys, daemon, executor, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    run(client, capsys, "submit", "--time", "1h", "--", "python a.py")
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--", "python a.py")
     daemon.tick()
     unit = daemon.store.current_attempt(1).unit
     executor.exit(unit, 0)
@@ -688,7 +688,7 @@ def test_pull_api_rejects_a_relative_to(client, capsys, cloud_daemon, cloud_prov
 def test_show_and_cloud_state_the_jobs_lifetime_cap(client, capsys, cloud_daemon, cloud_cwd,
                                                     monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    run(client, capsys, "submit", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
+    run(client, capsys, "submit", "--note", "t", "--time", "1h", "--on", "fake", "--gpu", "H100", "--",
         "python", "-c", "pass")
     code, out = run(client, capsys, "show", "1")
     assert code == 0 and "$0.00 of its $10.00 job cap" in out.out
@@ -703,7 +703,7 @@ def test_submit_says_when_the_job_cap_is_what_shortens_the_run(client, capsys, c
     # 1h30m estimates $7.92, but its 2h15m window would cost $11.88: the $10 cap cuts it short,
     # and saying "your --max-cost" there would blame a flag nobody passed.
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "1h30m", "--on", "fake", "--gpu", "H100",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "1h30m", "--on", "fake", "--gpu", "H100",
                     "--", "python", "-c", "pass")
     assert code == 0
     assert "capped at $10.00 (the job cap)" in out.out and "--max-cost" not in out.out
@@ -715,7 +715,7 @@ def test_submit_says_when_the_job_cap_is_what_shortens_the_run(client, capsys, c
 def test_submit_past_the_job_cap_is_refused_with_the_reason(client, capsys, cloud_daemon,
                                                             cloud_cwd, monkeypatch):
     monkeypatch.chdir(cloud_cwd)
-    code, out = run(client, capsys, "submit", "--time", "3h", "--on", "fake", "--gpu", "H100",
+    code, out = run(client, capsys, "submit", "--note", "t", "--time", "3h", "--on", "fake", "--gpu", "H100",
                     "--", "python", "-c", "pass")
     assert code == 70 and "$15.83" in out.err and "max_job_cost" in out.err
 

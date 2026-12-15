@@ -16,7 +16,7 @@ def client(daemon):
 
 
 def submit(client, tmp_path, **kw):
-    body = {"command": "python train.py", "time": "1h", "cwd": str(tmp_path), **kw}
+    body = {"command": "python train.py", "time": "1h", "cwd": str(tmp_path), "note": "t", **kw}
     return client.post("/api/jobs", json=body)
 
 
@@ -203,7 +203,7 @@ def test_disallowed_host_header_is_rejected(daemon):
 def test_writes_from_another_site_are_refused(client, tmp_path, headers, status):
     # Submitting runs a command, and a browser sends a text/plain POST to any site without
     # asking, so a page elsewhere must not be able to start a job.
-    body = {"command": "true", "time": "1h", "cwd": str(tmp_path)}
+    body = {"command": "true", "time": "1h", "cwd": str(tmp_path), "note": "t"}
     assert client.post("/api/jobs", json=body, headers=headers).status_code == status
 
 
@@ -287,7 +287,7 @@ def test_sparks_rejects_junk_and_oversized_id_lists(client):
 
 def submit_cloud(client, cloud_cwd, **kw):
     body = {"command": "python -c 'pass'", "time": "1h", "cwd": cloud_cwd,
-           "target": "fake", "gpu": "H100", **kw}
+           "target": "fake", "gpu": "H100", "note": "t", **kw}
     return client.post("/api/jobs", json=body)
 
 
@@ -420,7 +420,7 @@ def test_cloud_endpoint_reports_budget_and_spend(client, cloud_daemon, cloud_cwd
 
 def test_submit_without_gpu_is_a_400(client, cloud_daemon, cloud_cwd):
     r = client.post("/api/jobs", json={"command": "python -c 'pass'", "time": "1h",
-                                       "cwd": cloud_cwd, "target": "fake"})
+                                       "cwd": cloud_cwd, "target": "fake", "note": "t"})
     assert r.status_code == 422 and "gpu" in r.json()["detail"]
 
 
@@ -667,3 +667,11 @@ def test_snapshot_building_calls_the_provider_at_most_once_for_rates(client, clo
 ])
 def test_wait_reasons(held, slots, limits, expected):
     assert api._wait_reasons(held, slots, limits) == expected
+
+
+def test_a_job_without_a_note_is_refused(client, tmp_path):
+    # Every job says what it is for, so a person scanning the queue or approving cloud spend knows.
+    assert submit(client, tmp_path, note="").status_code == 422
+    assert submit(client, tmp_path, note="   ").status_code == 422
+    body = {"command": "true", "time": "1h", "cwd": str(tmp_path)}
+    assert client.post("/api/jobs", json=body).status_code == 422

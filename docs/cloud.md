@@ -571,7 +571,7 @@ periodic stray sweep is not built.
 ## CLI and API
 
 ```
-pasar submit --on modal --gpu H100[:N] --time 2h [--env KEY]… [--max-cost 20] -- <command>
+pasar submit --on modal --gpu H100[:N] --time 2h --note TEXT [--env KEY]… [--max-cost 20] -- <command>
 pasar pull <id> [--to DIR] [--keep]  # fetch a finished job's results, then delete them remotely
 pasar cloud                          # targets, budgets, spend, known storage, GPUs, awaiting
 ```

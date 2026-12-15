@@ -56,9 +56,9 @@ logs at startup that the target cannot be used.
 With several machines in a [cluster](docs/cluster.md), a job can be sent to another one. Its
 repository is bundled and sent along, and `pasar pull` brings back the job's directory:
 
-    pasar submit --on spark --time 2h -- .venv/bin/python train.py    # prints spark·12
-    pasar submit --on any --time 2h -- .venv/bin/python train.py      # where it starts soonest
-    pasar submit --cpu --mem 2G --on mini --time 20m -- python sweep.py        # a background CPU job
+    pasar submit --on spark --time 2h --note "sft baseline" -- .venv/bin/python train.py    # prints spark·12
+    pasar submit --on any --time 2h --note "sft baseline" -- .venv/bin/python train.py      # where it starts soonest
+    pasar submit --cpu --mem 2G --on mini --time 20m --note "param sweep" -- python sweep.py        # a background CPU job
     pasar pull spark·12                                               # into ./pasar-pulls/spark-12/
 
 See [docs/jobs.md](docs/jobs.md) for writing jobs that checkpoint and resume, and
@@ -124,7 +124,7 @@ To run jobs on [Modal](https://modal.com):
 5. On macOS or a machine without a local GPU, start `pasard --cpu-and-cloud`. CPU jobs still
    work. On a Linux GPU host, restart `pasard` as usual. Check `pasar cloud` for the target
    and its rates before submitting an authorized job, for example
-   `pasar submit --on modal --gpu L4 --time 20m --max-cost 1 -- python train.py`.
+   `pasar submit --on modal --gpu L4 --time 20m --max-cost 1 --note "smoke test" -- python train.py`.
 6. The job waits in `awaiting` until a person approves it with **Approve…** on the web UI's
    Cloud card. **Agents must never call the approve endpoint.**
 

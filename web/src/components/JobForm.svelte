@@ -74,6 +74,10 @@
       error = "time is required";
       return;
     }
+    if (mode === "submit" && !note.trim()) {
+      error = "note is required: say what the job is for";
+      return;
+    }
     if (memMode === "shared" && !size.trim()) {
       error = "memory size is required for shared jobs";
       return;
@@ -190,7 +194,7 @@
       </div>
       <div class="field">
         <label for="jf-note">note</label>
-        <input id="jf-note" type="text" bind:value={note} />
+        <input id="jf-note" type="text" bind:value={note} placeholder="what is this job for?" />
       </div>
       <div class="field">
         <label class="check"><input type="checkbox" bind:checked={preemptible} /> preemptible</label>

@@ -117,8 +117,8 @@ slots like any other `pasar cpu run`. It shares one first-in, first-out queue wi
 machine's `pasar cpu run` jobs and any other program that takes CPU slots through Pasar, and it
 shows on the dashboard like them.
 
-    pasar submit --cpu --time 20m --name report -- python build_report.py
-    pasar submit --cpu --on mini --time 2h -- python sweep.py
+    pasar submit --cpu --time 20m --name report --note "weekly report" -- python build_report.py
+    pasar submit --cpu --on mini --time 2h --note "param sweep" -- python sweep.py
 
 Without `--on`, the job runs in place in the current directory on this machine. With
 `--on <machine>`, its code is bundled and unpacked as for a GPU job, and the job is printed as

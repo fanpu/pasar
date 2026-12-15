@@ -248,7 +248,7 @@ Submit options:
 | `--non-preemptible` | preemptible |
 | `--grace 120s` | 120 s |
 | `--retries N` | 0 |
-| `--name`, `--note`, `--tag` (repeatable), `--by` | name derived from the command, `--by` defaults to `$USER` |
+| `--name`, `--note` (required), `--tag` (repeatable), `--by` | name derived from the command, `--by` defaults to `$USER` |
 | `--cwd DIR` | current directory |
 | `--no-env` | environment captured |
 

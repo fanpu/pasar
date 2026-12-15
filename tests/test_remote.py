@@ -90,11 +90,11 @@ def wait_until(check, timeout=10.0):
 
 def test_gpu_job_goes_to_the_gpu_peer_and_a_cpu_only_peer_refuses_it(mini, daemon, repo,
                                                                       capsys, tmp_path):
-    code, out = pasar(mini, capsys, "submit", "--on", "cpubox", "--time", "1h", "--",
+    code, out = pasar(mini, capsys, "submit", "--note", "t", "--on", "cpubox", "--time", "1h", "--",
                       "python", "train.py")
     assert code == EX_API and "cpubox has no GPU queue" in out
 
-    code, out = pasar(mini, capsys, "submit", "--on", "spark", "--time", "1h", "--by", "fan",
+    code, out = pasar(mini, capsys, "submit", "--note", "t", "--on", "spark", "--time", "1h", "--by", "fan",
                       "--", "python", "train.py")
     assert code == 0 and "spark·1" in out
     job = daemon.job(1)
@@ -124,7 +124,7 @@ def budget():
 
 
 def test_cpu_job_runs_on_the_peer_and_cancel_frees_its_slot(mini, repo, capsys, budget):
-    code, out = pasar(mini, capsys, "submit", "--cpu", "--on", "cpubox", "--time", "1m",
+    code, out = pasar(mini, capsys, "submit", "--note", "t", "--cpu", "--on", "cpubox", "--time", "1m",
                       "--mem", "1.5G", "--name", "sleeper", "--json", "--", "python3", "-c",
                       "print('started', flush=True); import time; time.sleep(60)")
     assert code == 0, out
@@ -153,7 +153,7 @@ def test_cpu_job_runs_on_the_peer_and_cancel_frees_its_slot(mini, repo, capsys, 
 
 
 def test_a_local_cpu_job_that_ends_between_samples_still_gets_an_id(mini, repo, capsys, budget):
-    code, out = pasar(mini, capsys, "submit", "--cpu", "--time", "1m", "--mem", "1G", "--json", "--",
+    code, out = pasar(mini, capsys, "submit", "--note", "t", "--cpu", "--time", "1m", "--mem", "1G", "--json", "--",
                       "python3", "-c", "open('done.txt', 'w').write('ok')")
     assert code == 0, out
     job_id = json.loads(out)["id"]
@@ -165,7 +165,7 @@ def test_a_local_cpu_job_that_ends_between_samples_still_gets_an_id(mini, repo, 
 
 @pytest.mark.parametrize(("target", "mem"), [("local", []), ("cpubox", ["--mem", "3G"])])
 def test_cpu_rejects_missing_or_oversized_ram_before_launch(mini, repo, capsys, budget, target, mem):
-    code, out = pasar(mini, capsys, "submit", "--cpu", "--on", target, "--time", "1m",
+    code, out = pasar(mini, capsys, "submit", "--note", "t", "--cpu", "--on", target, "--time", "1m",
                       *mem, "--", "true")
     assert code == EX_API and "--mem" in out, out
     assert not remote.records()
@@ -201,6 +201,6 @@ def _machine(name, me, *, cpu_slots=None, cpu_states=(), budget=None, reserved=0
      ["--mem", "30"], "big"),
 ])
 def test_on_any_prefers_a_machine_that_can_start_now_then_this_one(machines, argv, chosen):
-    args = build_parser().parse_args(["submit", "--on", "any", "--time", "1h", *argv,
+    args = build_parser().parse_args(["submit", "--note", "t", "--note", "t", "--on", "any", "--time", "1h", *argv,
                                       "--", "x"])
     assert choose_machine({"self": "mini", "machines": machines}, args)[0] == chosen

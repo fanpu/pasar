@@ -63,7 +63,7 @@ def test_cluster_keeps_a_down_peers_last_state(mini):
 
 def test_proxy_forwards_to_the_owner_and_stays_under_api(mini, tmp_path):
     client, _cluster, peers = mini
-    body = {"command": "python train.py", "time": "1h", "cwd": str(tmp_path)}
+    body = {"command": "python train.py", "time": "1h", "cwd": str(tmp_path), "note": "t"}
     r = client.post("/api/machines/spark/jobs", json=body)
     assert r.status_code == 201 and r.json()["id"] == 1
     r = client.patch("/api/machines/spark/jobs/1", json={"bid": -1})

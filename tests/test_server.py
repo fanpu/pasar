@@ -52,10 +52,10 @@ def test_cpu_and_cloud_scheduler_routes_group_jobs_and_rejects_local_gpu(tmp_pat
     assert cpu.status_code == 422 and "--mem" in cpu.json()["detail"]
     cluster = client.get("/api/cluster").json()
     assert cluster["machines"][0]["snapshot"]["status"]["local_gpu"] is False
-    args = build_parser().parse_args(["submit", "--on", "any", "--time", "1h", "--", "true"])
+    args = build_parser().parse_args(["submit", "--note", "t", "--on", "any", "--time", "1h", "--", "true"])
     with pytest.raises(ApiError, match="no reachable machine"):
         choose_machine(cluster, args)
-    body = {"command": "true", "cwd": str(tmp_path), "time": "10m"}
+    body = {"command": "true", "cwd": str(tmp_path), "time": "10m", "note": "t"}
     local = client.post("/api/jobs", json=body)
     assert local.status_code == 422 and "no local GPU" in local.json()["detail"]
     # An unaffordable L4 must reach the cloud cost check, before packaging or launch.

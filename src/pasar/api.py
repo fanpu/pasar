@@ -87,7 +87,7 @@ class SubmitBody(BaseModel):
     grace: str | int | None = None
     retries: int = Field(default=0, ge=0, le=_MAX_INT)
     name: str = ""
-    note: str = ""
+    note: str = Field(min_length=1, pattern=r"\S")
     tags: list[str] = []
     submitter: str = ""
     env: dict[str, str] | None = None
@@ -109,7 +109,7 @@ class RemoteJobBody(BaseModel):
     origin: str = ""
     rel_cwd: str = "."
     name: str = ""
-    note: str = ""
+    note: str = Field(min_length=1, pattern=r"\S")
     tags: list[str] = []
     submitter: str = ""
     mem: str | StrictInt | None = None

@@ -22,6 +22,7 @@ async function fillRequired(): Promise<void> {
   await fireEvent.input(screen.getByLabelText("command"), { target: { value: "python train.py" } });
   await fireEvent.input(screen.getByLabelText("directory"), { target: { value: "/home/you/run" } });
   await fireEvent.input(screen.getByLabelText("time"), { target: { value: "2h" } });
+  await fireEvent.input(screen.getByLabelText("note"), { target: { value: "lr sweep point 3" } });
 }
 
 describe("JobForm (submit)", () => {
@@ -102,6 +103,17 @@ describe("JobForm (submit)", () => {
 
     expect(await screen.findByText("unknown duration: soon")).toBeInTheDocument();
     expect(ondone).not.toHaveBeenCalled();
+  });
+
+  it("refuses to submit without a note saying what the job is for", async () => {
+    render(JobForm, { mode: "submit", onclose: noop, ondone: noopDone });
+
+    await fillRequired();
+    await fireEvent.input(screen.getByLabelText("note"), { target: { value: "  " } });
+    await fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+
+    expect(await screen.findByText("note is required: say what the job is for")).toBeInTheDocument();
+    expect(api.submitJob).not.toHaveBeenCalled();
   });
 
   it("Ctrl+Enter with an empty command does not call submitJob and shows the message", async () => {
