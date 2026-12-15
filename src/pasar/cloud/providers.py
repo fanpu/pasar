@@ -63,6 +63,13 @@ def build_providers(cfg: Config, data_dir: Path) -> dict[str, object]:
             continue
         try:
             providers[name] = factory(target, Path(data_dir) / "cloud" / name)
+        except ModuleNotFoundError as e:
+            # The extra is named after its provider (pyproject's optional-dependencies), and a
+            # plain `uv tool install .` drops it, which is how a redeploy loses a target.
+            log.warning("cloud target %s cannot be used: this pasar was installed without its "
+                        "%r extra (%s). From the pasar checkout run `uv tool install --force "
+                        "--reinstall '.[%s]'` (keep every extra your targets need), then restart "
+                        "pasard", name, target.provider, e, target.provider)
         except Exception as e:  # noqa: BLE001 - a broken cloud target must never stop pasard
             hint = INSTALL_HINT.get(target.provider, "check its configuration")
             log.warning("cloud target %s could not be set up (%s); %s", name, e, hint)

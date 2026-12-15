@@ -31,12 +31,17 @@ and Node 20+ (only needed once, to build the web UI).
 
     git clone https://github.com/fanpu/pasar
     cd pasar/web && npm ci && npm run build && cd ..
-    uv tool install --force --reinstall .
+    uv tool install --force --reinstall .          # add '.[modal]', '.[hf]' or '.[modal,hf]' for cloud targets
     mkdir -p ~/.config/systemd/user
     curl -o ~/.config/systemd/user/pasard.service \
         https://raw.githubusercontent.com/fanpu/pasar/main/contrib/pasard.service
     systemctl --user enable --now pasard
     loginctl enable-linger "$USER"     # keep pasard running when you log out
+
+Each cloud provider needs its extra: `modal` for `provider = "modal"` targets, `hf` for
+`provider = "hf"`. A redeploy must reinstall with the extras the configured targets use (for
+example `uv tool install --force --reinstall '.[hf]'`). A plain `.` drops them, and pasard then
+logs at startup that the target cannot be used.
 
 ## Use
 
@@ -176,7 +181,7 @@ and its DNS name to `allowed_hosts` (see [Configure](#configure)), then point th
 ## Web UI
 
 The web UI is built from a clone as part of [Install](#install) above (`cd web && npm ci && npm
-run build`, then `uv tool install --force --reinstall .` — hatch bundles the built assets into the installed
+run build`, then `uv tool install --force --reinstall .`, with your cloud extras — hatch bundles the built assets into the installed
 tool). If you skipped it, or change the frontend later, rebuild and reinstall the same way; a
 plain `uv run pasard` from the clone always serves whatever is currently built in `web/`, no
 reinstall needed.

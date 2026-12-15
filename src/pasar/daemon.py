@@ -170,6 +170,9 @@ class Daemon:
         # real resolve on every cloud submit.
         self.platform_check = platform_check
         self._platform_checked: set[str] = set()
+        # (job id, which deadline) pairs already warned about as unpriceable: the deadlines are
+        # recomputed on every poll, and one warning per job says all there is to say.
+        self._unpriced_warned: set[tuple[int, str]] = set()
         self.executors: dict[str, Executor] = {} if executor is None else {LOCAL: executor}
         for name, target in cfg.clouds.items():
             provider = (providers or {}).get(name)
@@ -661,9 +664,17 @@ class Daemon:
         try:
             rate = self._hourly(target, job.spec.gpu)
         except (KeyError, ValueError):
-            log.warning("job %s cannot be priced; holding it to the full approved window", job.id)
+            self._warn_unpriced(job.id, "window",
+                                "job %s cannot be priced; holding it to the full approved window")
             return window
+        self._unpriced_warned.discard((job.id, "window"))
         return max(1, min(window, int(cap / rate * 3600)))
+
+    def _warn_unpriced(self, job_id: int, which: str, message: str) -> None:
+        """Log `message` once for a job until it can be priced again."""
+        if (job_id, which) not in self._unpriced_warned:
+            self._unpriced_warned.add((job_id, which))
+            log.warning(message, job_id)
 
     def _attempt_seconds(self, job: Job, att: Attempt, target: CloudTarget) -> float:
         """The run time this *running* attempt may still have, and so the deadline `_pause_overdue`
@@ -694,9 +705,10 @@ class Daemon:
         try:
             rate = self._hourly(target, job.spec.gpu)
         except (KeyError, ValueError):
-            log.warning("job %s cannot be priced; holding it to the run time its approval bought",
-                        job.id)
+            self._warn_unpriced(job.id, "approval", "job %s cannot be priced; holding it to the "
+                                "run time its approval bought")
             return window
+        self._unpriced_warned.discard((job.id, "approval"))
         return max(1.0, min(window, cap / rate * 3600))
 
     def needs_more_time(self, job: Job) -> float | None:

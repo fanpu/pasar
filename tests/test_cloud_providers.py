@@ -62,3 +62,14 @@ def test_a_modal_target_gets_a_provider_with_its_own_state_directory(tmp_path, m
     providers = build_providers(_cfg(modal=_target("modal", "modal")), tmp_path)
     assert set(providers) == {"modal"}
     assert built["state_dir"] == tmp_path / "cloud" / "modal"
+
+
+def test_a_missing_sdk_names_the_extra_to_reinstall(tmp_path, caplog, monkeypatch):
+    """A plain `uv tool install .` drops the extras, so the warning must say which one to add."""
+    from pasar.cloud import providers
+
+    def missing(target, state_dir):
+        raise ModuleNotFoundError("No module named 'huggingface_hub'", name="huggingface_hub")
+    monkeypatch.setattr(providers, "_HF", missing)
+    assert build_providers(_cfg(hub=_target("hub", "hf")), tmp_path) == {}
+    assert "cloud target hub" in caplog.text and "'.[hf]'" in caplog.text

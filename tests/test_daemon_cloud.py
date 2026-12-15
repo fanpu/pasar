@@ -4241,3 +4241,15 @@ def test_one_refused_job_that_cannot_be_reconsidered_does_not_stop_the_others(gr
     assert d.job(bad.id).spec.target == "modal-a"
     assert d.job(good.id).spec.target == "modal-b"
     assert len(calls) == 1
+
+
+def test_an_unpriceable_job_is_warned_about_once_not_every_poll(cloud, repo, clock, monkeypatch,
+                                                                caplog):
+    daemon, provider = cloud
+    job = daemon.submit(cloud_spec(repo))
+    monkeypatch.setattr(provider, "rates", dict)
+    clock.advance(60)
+    target = daemon.cfg.clouds["fake"]
+    for _ in range(3):
+        daemon._approved_seconds(daemon.job(job.id), target)
+    assert caplog.text.count("cannot be priced") == 1
