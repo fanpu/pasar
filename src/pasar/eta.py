@@ -12,13 +12,15 @@ def _number(v) -> bool:
 
 
 def resume_step(store, job_id: int, att: Attempt) -> float | None:
-    """The step an attempt started from: 0 for the first attempt; later ones resume from the step
-    they reported in `resumed`, else the last checkpoint of an earlier attempt, else (unknown)
-    their own first progress report."""
+    """The step an attempt started from: the step it reported in `resumed`, if any (a first
+    attempt can resume from a checkpoint already on disk); else 0 for the first attempt; else
+    the last checkpoint of an earlier attempt, else (unknown) its own first progress report."""
+    resumed = store.last_event(job_id, "resumed", attempt=att.n)
+    if resumed and _number(resumed["step"]):
+        return resumed["step"]
     if att.n == 1:
         return 0
-    for event in (store.last_event(job_id, "resumed", attempt=att.n),
-                  store.last_event_before(job_id, "checkpoint", att.n),
+    for event in (store.last_event_before(job_id, "checkpoint", att.n),
                   store.first_event(job_id, "progress", att.n)):
         if event and _number(event["step"]):
             return event["step"]

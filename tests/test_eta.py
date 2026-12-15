@@ -79,6 +79,17 @@ def test_resumed_attempt_counts_from_its_resume_step(daemon, executor, clock, ma
     assert left(daemon, 1) == 2 * (clock() - start)
 
 
+def test_first_attempt_counts_from_its_resume_step(daemon, clock, make_spec):
+    daemon.submit(make_spec())
+    daemon.tick()  # starts from a checkpoint already on disk
+    clock.advance(100)
+    emit(daemon, 1, event="resumed", step=4000)
+    emit(daemon, 1, event="progress", step=4500, total_steps=5000)
+    daemon.tick()
+    # 500 steps in 100 s, 500 to go -> 100 s more, not 500 × 100 / 4500
+    assert left(daemon, 1) == 100
+
+
 def test_overdue_job_is_projected_to_finish_imminently(daemon, clock, make_spec):
     daemon.submit(make_spec())
     daemon.tick()
