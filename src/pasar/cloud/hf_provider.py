@@ -167,7 +167,11 @@ class HFProvider(RemoteProvider):
                  sleep=time.sleep):
         super().__init__(target, state_dir, clock=clock, sleep=sleep)
         # Imported here, never at module scope: huggingface_hub is an optional dependency.
-        self.sdk = sdk if sdk is not None else importlib.import_module("huggingface_hub")
+        if sdk is None:
+            # `import huggingface_hub` alone leaves the `utils` attribute unset.
+            importlib.import_module("huggingface_hub.utils")
+            sdk = importlib.import_module("huggingface_hub")
+        self.sdk = sdk
         token = None
         if target.profile:
             # A named token from `hf auth login`, never the active one as a fallback: a target
