@@ -59,6 +59,12 @@ describe("CloudCard", () => {
     expect(screen.getByText("$30.35 / $180.00")).toBeInTheDocument();
   });
 
+  it("shows an awaiting job's note so the approver knows what it is for", () => {
+    const noted = { ...awaitingFresh, note: "sweep weight decay at cosine schedule" };
+    render(CloudCard, { cloud: cloudBlock({ awaiting: [noted] }), jobs: [], now: NOW });
+    expect(screen.getByText("sweep weight decay at cosine schedule")).toBeInTheDocument();
+  });
+
   it("leaves the total out when there is only one account", () => {
     render(CloudCard, { cloud: cloudBlock(), jobs: running, now: NOW });
     expect(screen.queryByText(/all accounts/)).toBeNull();

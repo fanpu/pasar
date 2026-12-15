@@ -216,6 +216,7 @@
                 {/each}
                 {job.submitter}
               </div>
+              {#if job.note}<div class="jnote" title={job.note}>{job.note}</div>{/if}
             </div>
             <div class="specs">
               {gpuLabel(c, targetOf(job))}
@@ -252,6 +253,7 @@
             <div class="who">
               <button type="button" class="jname link" onclick={() => onopen(job.id)}>{job.name}</button>
               <div class="jsub">{job.submitter} · {c.target}</div>
+              {#if job.note}<div class="jnote" title={job.note}>{job.note}</div>{/if}
               {#if flag}<span class="needsmore">needs ~{dur(c.needs_more_time!)} more</span>{/if}
             </div>
             <div class="phase-wrap">
@@ -300,6 +302,7 @@
             <div class="who">
               <button type="button" class="jname link" onclick={() => onopen(job.id)}>{job.name}</button>
               <div class="jsub">{job.submitter} · {c.target}</div>
+              {#if job.note}<div class="jnote" title={job.note}>{job.note}</div>{/if}
             </div>
             <div class="phase-wrap"><StatePill {job} /></div>
             <div class="money"><div class="cap">{persistLine(c.persist, c.target)}</div></div>
@@ -355,6 +358,9 @@
   .stitle + .crow { border-top: 0; }
   .who { min-width: 190px; flex: none; }
   .jname { font-weight: 800; text-decoration: none; }
+  /* As wide as the name above it, so a long note never pushes the row's columns over. */
+  .jnote { font-size: 11.5px; color: var(--ink-2); width: 0; min-width: 100%; margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .jname:hover { text-decoration: underline dotted; }
   .jsub { font-size: 11.5px; color: var(--ink-2); font-weight: 700; display: flex; align-items: center; gap: 6px; margin-top: 2px; }
   .tagpill { padding: 1px 8px; border-radius: 99px; font-size: 10.5px; font-weight: 800; line-height: 1.5; }
