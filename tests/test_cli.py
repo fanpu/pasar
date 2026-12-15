@@ -419,7 +419,7 @@ def test_spend_lists_non_modal_accounts_from_the_providers_own_books(client, clo
     books = Credit(used=12.5, limit=150.0, exhausted=False, cycle_start=0.0, cycle_end=4e9)
     monkeypatch.setattr(cloud_daemon, "cached_credit", lambda target: (1.0, books))
     (row,) = client.get("/api/spend").json()["accounts"]
-    assert row["name"] == "fake" and not row["error"]
+    assert row["name"] == "fake" and row["provider"] == "fake" and not row["error"]
     assert (row["credits_used"], row["credits_spend_limit"], row["billed"]) == (12.5, 150.0, 0.0)
 
 

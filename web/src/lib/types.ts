@@ -264,6 +264,8 @@ export interface ModalAccount {
 /** `GET /api/spend`: the usage tracker's last read, one row per workspace. */
 export interface SpendAccount {
   name: string;
+  /** The cloud the account is on, such as "modal" or "hf". */
+  provider: string;
   aliases: string[];
   error: boolean;
   /** Usage at list price, before credits. */

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import ProjectSpendChart from "./ProjectSpendChart.svelte";
+  import ProviderIcon from "./ProviderIcon.svelte";
   import { money } from "../lib/cloud";
   import { dur } from "../lib/format";
   import type { ModalAccount, SpendAccount, SpendSnapshot } from "../lib/types";
@@ -113,7 +114,7 @@
           {@const pct = used !== null && limit !== null && limit > 0 ? Math.max(0, Math.min(100, 100 * used / limit)) : null}
           <tr class:low={pct !== null && pct >= 90} class:empty={left === 0}>
             <th scope="row">
-              {a.name}
+              <ProviderIcon provider={a.provider} />{a.name}
               {#if a.aliases.length}<span class="aliases">also {a.aliases.join(", ")}</span>{/if}
             </th>
             {#if withQueue}{@render activityCell(a.name, group)}{/if}
@@ -143,7 +144,7 @@
         {#if withQueue}
           {#each activity.other as account (account.name)}
             <tr>
-              <th scope="row">{account.name}</th>
+              <th scope="row"><ProviderIcon provider="modal" />{account.name}</th>
               {@render activityCell(account.name, [account])}
               <td colspan="4" class="idle">No billing data</td>
             </tr>

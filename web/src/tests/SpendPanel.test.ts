@@ -8,7 +8,7 @@ import type { ModalQueueSnapshot, SpendSnapshot } from "../lib/types";
 
 const spend: SpendSnapshot = {
   status: "fresh", link: null, month: "2026-01", as_of: 1,
-  accounts: [{ name: "workspace", aliases: [], error: false, metered: 15, billed: 0,
+  accounts: [{ name: "workspace", provider: "modal", aliases: [], error: false, metered: 15, billed: 0,
     credits_used: 15, credits_spend_limit: 30 }],
 };
 const projects = [{ name: "blue", daily: [4, 0, 2] }, { name: "red", daily: [1, 3, 0] }];

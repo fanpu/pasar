@@ -523,7 +523,8 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
             credit = cached[1] if cached else None
             used = credit.used if credit else None
             limit = credit.limit if credit else None
-            rows.append({"name": target.name, "aliases": [], "error": credit is None,
+            rows.append({"name": target.name, "provider": target.provider, "aliases": [],
+                         "error": credit is None,
                          "metered": used, "credits_used": used, "credits_spend_limit": limit,
                          "billed": max(0.0, used - limit) if credit and limit is not None else None})
         return rows
@@ -660,6 +661,8 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         """Spend per account: Modal from the usage tracker's cache file, other providers from
         pasard's credit reads. Null when there are neither."""
         view = spend.view()
+        if view is not None:  # the tracker reads Modal workspaces only
+            view = {**view, "accounts": [{**a, "provider": "modal"} for a in view["accounts"]]}
         extra = cloud_spend() if cloud_spend else []
         if not extra:
             return view

@@ -8,6 +8,7 @@
   import JobChip from "./JobChip.svelte";
   import JobSprite from "./JobSprite.svelte";
   import Modal from "./Modal.svelte";
+  import ProviderIcon from "./ProviderIcon.svelte";
   import StatePill from "./StatePill.svelte";
 
   interface Props {
@@ -165,7 +166,7 @@
         {#each cloud.targets as t (t.name)}
           <div class="trow">
             <span class="cloud-sub">
-              {targetLine(t)}
+              <ProviderIcon provider={t.provider} />{targetLine(t)}
             </span>
             <div class="cloud-budget">
               <div class="lbl"><span>this month</span><span>{money(t.spent_month)} / {money(t.monthly_budget)}</span></div>
