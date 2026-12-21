@@ -2,6 +2,7 @@
   import * as api from "../lib/api";
   import { consoleName, gpuLabel, money, persistLine, phaseLook, whyBack } from "../lib/cloud";
   import { jobColor } from "../lib/colors";
+  import { recentFinish } from "../lib/jobfilter";
   import { dur } from "../lib/format";
   import type { CloudBlock, CloudTarget, JobView } from "../lib/types";
   import ApproveDialog from "./ApproveDialog.svelte";
@@ -84,7 +85,7 @@
   // The Modal account table already shows provider spend. Keep approvals visible
   // without repeating a separate meter for every member of a large group.
   let budgetsOpen = $state(false);
-  const grouped = $derived(cloud.targets.length > 2 && cloud.targets.every((t) => t.group && t.group === cloud.targets[0].group));
+  const recent = $derived(cloud.recent.filter((job) => recentFinish(job, now)));
 
   function targetLine(t: CloudTarget): string {
     const name = t.configured ? t.name : `${t.name} (not set up)`;
@@ -163,12 +164,15 @@
     <div class="chead">
       <h3>Cloud{#if machine}<span class="dim">{machine}</span>{/if}</h3>
       <div class="tlist">
-        {#if grouped}
           <button type="button" class="link budgets" aria-expanded={budgetsOpen} onclick={() => budgetsOpen = !budgetsOpen}>
-            {budgetsOpen ? "▾" : "▸"} {cloud.targets[0].group} · {cloud.targets.length} accounts · Pasar budgets
+            {budgetsOpen ? "▾" : "▸"} Cloud spend · {cloud.targets.length} {cloud.targets.length === 1 ? "account" : "accounts"}
           </button>
-        {/if}
-        {#if !grouped || budgetsOpen}
+        {#if !budgetsOpen}
+          <span class="cloud-sub">
+            {money(total?.today ?? cloud.targets[0].spent_today)} today ·
+            {money(total?.month ?? monthSpent(cloud.targets[0]))} / {money(total?.budget ?? cloud.targets[0].monthly_budget)} this month
+          </span>
+        {:else}
         {#each cloud.targets as t (t.name)}
           <div class="trow">
             <span class="cloud-sub">
@@ -291,10 +295,10 @@
       </div>
     {/if}
 
-    {#if cloud.recent.length > 0}
+    {#if recent.length > 0}
       <div class="csect" data-section="recent">
         <div class="stitle">Recent results</div>
-        {#each cloud.recent as job (job.id)}
+        {#each recent as job (job.id)}
           {@const c = job.cloud!}
           <div class="crow" data-job={job.id}>
             <JobSprite {job} />
@@ -339,7 +343,7 @@
 <style>
   .chead { display: flex; align-items: flex-start; gap: 10px; }
   .chead h3 { margin: 0; line-height: 20px; }
-  .budgets { align-self: flex-start; font-size: 13px; font-weight: 800; }
+  .budgets { min-height: 40px; text-align: left; align-self: flex-start; font-size: 13px; font-weight: 800; }
   .tlist { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .trow { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
   .trow.total { border-top: 1.5px dashed var(--line-2); padding-top: 8px; }

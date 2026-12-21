@@ -22,13 +22,23 @@ function row(container: HTMLElement, id: number): HTMLElement {
 }
 
 describe("CloudCard", () => {
+  it("drops the recent section once its last result passes 48 hours", async () => {
+    const cloud = cloudBlock({ recent: [{ ...recent[0], end_time: NOW - 172800 }] });
+    const { container, rerender } = render(CloudCard, { cloud, now: NOW });
+    expect(section(container, "recent")).toBeTruthy();
+    await rerender({ cloud, now: NOW + 1 });
+    expect(section(container, "recent")).toBeNull();
+  });
+
   beforeEach(() => {
     vi.mocked(api.approve).mockReset();
     vi.mocked(api.reject).mockReset();
   });
 
-  it("shows each target's spend against its budgets, and its job cap", () => {
+  it("shows each target's spend against its budgets, and its job cap", async () => {
     render(CloudCard, { cloud: cloudBlock(), jobs: running, now: NOW });
+    expect(screen.queryByRole("meter")).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: /Cloud spend/ }));
     expect(screen.getByText(/modal-a · \$6\.40 today \/ \$30\.00/)).toBeInTheDocument();
     expect(screen.getByText(/today \/ \$30\.00 · job cap \$10\.00/)).toBeInTheDocument();
     expect(screen.queryByText(/\$18\.20 this month/)).toBeNull();
@@ -36,24 +46,28 @@ describe("CloudCard", () => {
     expect(bar.querySelector("i")!.getAttribute("style")).toContain("width: 60.6");
   });
 
-  it("totals the month across accounts under their rows", () => {
+  it("totals the month across accounts under their rows", async () => {
     const targets = [
       cloudTarget({ name: "modal-a", spent_today: 2.5, spent_month: 6, monthly_budget: 30 }),
       cloudTarget({ name: "modal-b", spent_today: 1.25, spent_month: 9, monthly_budget: 30 }),
     ];
     render(CloudCard, { cloud: cloudBlock({ targets }), jobs: running, now: NOW });
+    expect(screen.queryByRole("meter")).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: /Cloud spend/ }));
     expect(screen.getByText(/all accounts · \$3\.75 today/)).toBeInTheDocument();
     expect(screen.getByText("$15.00 / $60.00")).toBeInTheDocument();
     const bar = screen.getByRole("meter", { name: "all accounts this month" });
     expect(bar.querySelector("i")!.getAttribute("style")).toContain("width: 25");
   });
 
-  it("counts the provider's own spend when it exceeds what this machine launched", () => {
+  it("counts the provider's own spend when it exceeds what this machine launched", async () => {
     const targets = [
       cloudTarget({ name: "modal-a", spent_month: 0, credit_used: 28.35, monthly_budget: 30 }),
       cloudTarget({ name: "hf", spent_month: 2, credit_used: 1, monthly_budget: 150 }),
     ];
     render(CloudCard, { cloud: cloudBlock({ targets }), jobs: running, now: NOW });
+    expect(screen.queryByRole("meter")).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: /Cloud spend/ }));
     expect(screen.getByText("$28.35 / $30.00")).toBeInTheDocument();
     expect(screen.getByText("$2.00 / $150.00")).toBeInTheDocument();
     expect(screen.getByText("$30.35 / $180.00")).toBeInTheDocument();
