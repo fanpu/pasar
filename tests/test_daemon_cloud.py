@@ -22,6 +22,7 @@ from pasar.config import CloudTarget, Config
 from pasar.daemon import (
     CLOUD_CREDIT_TTL,
     CLOUD_RATE_TTL,
+    CLOUD_STORED_TTL,
     PAUSE_LIMIT,
     PULL_SETTLE,
     Conflict,
@@ -4294,3 +4295,56 @@ def test_an_unpriceable_job_is_warned_about_once_not_every_poll(cloud, repo, clo
     for _ in range(3):
         daemon._approved_seconds(daemon.job(job.id), target)
     assert caplog.text.count("cannot be priced") == 1
+
+
+# ---- the storage limit
+
+@pytest.fixture
+def limited(make_cloud, repo, clock):
+    """A target that fits two jobs at 40 bytes each, though three may run at once."""
+    daemon, provider = make_cloud(max_running=3, storage_limit=100, storage_per_job=40)
+    provider.stored = lambda: {j: sum(map(len, files.values()))
+                               for j, files in provider.persisted.items()}
+    return daemon, provider
+
+
+def blocked(daemon, job_id):
+    return daemon.cloud_decisions["fake"].blocked.get(job_id)
+
+
+def test_a_job_waits_until_a_finished_one_has_left_the_provider(limited, repo, clock):
+    daemon, provider = limited
+    first, second, third = (start(daemon, repo) for _ in range(3))
+    # Neither running job has written anything yet, and both are still counted in full.
+    assert daemon.job(third).state == State.QUEUED and blocked(daemon, third) == "storage"
+
+    provider.persist(first, "last.pt", b"x" * 40)
+    provider.fail_download.add(first)  # its pull fails, so its files stay
+    provider.finish(handle_of(daemon, first), 0)
+    clock.advance(CLOUD_STORED_TTL)
+    daemon.tick()
+    daemon.tick()
+    assert daemon.job(first).state == State.COMPLETED
+    assert blocked(daemon, third) == "storage"
+
+    provider.delete_persist(first)
+    clock.advance(CLOUD_STORED_TTL)
+    daemon.tick()
+    assert daemon.job(second).state == State.RUNNING
+    assert daemon.job(third).state == State.RUNNING
+
+
+def test_no_job_launches_while_the_stored_size_cannot_be_read(limited, repo, clock):
+    daemon, provider = limited
+    working = provider.stored
+
+    def fail():
+        raise RuntimeError("the Hub is down")
+
+    provider.stored = fail
+    job = start(daemon, repo)
+    assert daemon.job(job).state == State.QUEUED and blocked(daemon, job) == "storage"
+    provider.stored = working
+    clock.advance(CLOUD_STORED_TTL)
+    daemon.tick()
+    assert daemon.job(job).state == State.RUNNING

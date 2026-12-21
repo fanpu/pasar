@@ -60,13 +60,19 @@ class CloudTarget:
     provider_from_group: bool = False
     # Require a fresh provider balance and reserve the whole attempt against free credit.
     credits_only: bool = False
+    # Hugging Face only: bytes the target's bucket may hold, and how much of that one job is
+    # expected to fill. A job launches only when its share fits beside what is already stored
+    # and what the running jobs may still write. 0 means no limit.
+    storage_limit: int = 0
+    storage_per_job: int = 0
 
 
 def _cloud_target(name: str, raw: dict) -> CloudTarget:
     known_keys = {"budget", "provider", "profile", "owner", "group", "max_running",
                   "timeout_factor", "max_runtime", "approval_ttl", "env_passthrough", "volumes",
                   "bundle_max", "data_max", "base_image", "rates", "probe_past_budget",
-                  "max_job_cost", "credits_only", "namespace", "starting_credit"}
+                  "max_job_cost", "credits_only", "namespace", "starting_credit",
+                  "storage_limit", "storage_per_job"}
     unknown = sorted(set(raw) - known_keys)
     if unknown:
         raise ValueError(f"unknown config keys in cloud target {name!r}: {', '.join(unknown)}")
@@ -96,6 +102,16 @@ def _cloud_target(name: str, raw: dict) -> CloudTarget:
     if max_job_cost <= 0:
         raise ValueError(f"cloud target {name!r} max_job_cost must be positive, got {max_job_cost}")
 
+    provider = raw.get("provider") or raw.get("group") or name
+    storage_limit = parse_size(raw.get("storage_limit", 0))
+    storage_per_job = parse_size(raw.get("storage_per_job", 0))
+    if storage_limit or storage_per_job:
+        if provider != "hf":
+            raise ValueError(f"cloud target {name!r}: storage_limit works only with provider = \"hf\"")
+        if not 0 < storage_per_job <= storage_limit:
+            raise ValueError(f"cloud target {name!r} needs both storage_limit and storage_per_job, "
+                             "with storage_per_job no larger than storage_limit")
+
     return CloudTarget(
         name=name,
         # A group's members are meant to be interchangeable, so they share one provider by
@@ -103,7 +119,7 @@ def _cloud_target(name: str, raw: dict) -> CloudTarget:
         # target its own provider (harmless, since nothing else names it), but would make two
         # grouped targets that both omit `provider =` resolve to two different providers and trip
         # the "group mixes providers" check below on every config that relies on the default.
-        provider=raw.get("provider") or raw.get("group") or name,
+        provider=provider,
         provider_from_group=not raw.get("provider") and bool(raw.get("group")),
         daily_budget=daily_budget,
         monthly_budget=monthly_budget,
@@ -127,6 +143,8 @@ def _cloud_target(name: str, raw: dict) -> CloudTarget:
         probe_past_budget=bool(raw.get("probe_past_budget", False)),
         max_job_cost=max_job_cost,
         credits_only=credits_only,
+        storage_limit=storage_limit,
+        storage_per_job=storage_per_job,
     )
 
 

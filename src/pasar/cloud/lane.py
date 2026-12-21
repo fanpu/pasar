@@ -19,12 +19,13 @@ class CloudQueued:
     bid: int
     queue_time: float
     estimate: float  # dollars for the approved run time
+    storage: int = 0  # bytes it may still add to the target's storage
 
 
 @dataclass
 class CloudDecision:
     launch: list[int] = field(default_factory=list)
-    blocked: dict[int, str] = field(default_factory=dict)  # job -> "budget" | "concurrency"
+    blocked: dict[int, str] = field(default_factory=dict)  # job -> "budget" | "concurrency" | "storage"
     probe: int | None = None  # launched past the budget, to let the provider rule on it
 
 
@@ -33,10 +34,12 @@ def order_queue(queued: list[CloudQueued]) -> list[CloudQueued]:
 
 
 def decide_cloud(queued: list[CloudQueued], running_count: int, target: CloudTarget,
-                  spent_day: float, spent_month: float, committed: float) -> CloudDecision:
+                 spent_day: float, spent_month: float, committed: float,
+                 storage_left: float | None = None) -> CloudDecision:
     """Walk the queue in bid order (ties by queue_time, then job_id) and launch what fits.
     There is no `--preempt` for cloud jobs and no reshuffling to let a cheaper job ahead: once a
-    job is blocked, every job behind it in this pass is blocked for the same reason, so the
+    job is blocked, every job behind it in this pass is blocked for the same reason (storage
+    aside, which holds only the job that does not fit), so the
     queue's bid order is also its start order across passes.
 
     Budget contract the caller must satisfy: pass `Ledger.settled_day(target)` /
@@ -53,6 +56,7 @@ def decide_cloud(queued: list[CloudQueued], running_count: int, target: CloudTar
     queue; it lands in `blocked` every pass, same as any other unaffordable job, so it stays
     visible for a human to cancel or an operator to raise the budget rather than vanishing.
     """
+    # `storage_left` is None for a target with no storage limit.
     d = CloudDecision()
     slots = target.max_running - running_count
     day_budget = target.daily_budget - spent_day - committed
@@ -64,6 +68,11 @@ def decide_cloud(queued: list[CloudQueued], running_count: int, target: CloudTar
             continue
         if slots <= 0:
             d.blocked[q.job_id] = "concurrency"
+            continue
+        if storage_left is not None and q.storage > storage_left:
+            # Later jobs still get their turn: a resumed one needs less room, and its
+            # checkpoint leaves the provider only once it has finished.
+            d.blocked[q.job_id] = "storage"
             continue
         if q.estimate > day_budget + _TOLERANCE or q.estimate > month_budget + _TOLERANCE:
             # pasar's budget is arithmetic over estimates; the provider's own refusal is a fact.
@@ -86,6 +95,8 @@ def decide_cloud(queued: list[CloudQueued], running_count: int, target: CloudTar
             continue
         d.launch.append(q.job_id)
         slots -= 1
+        if storage_left is not None:
+            storage_left -= q.storage
         day_budget -= q.estimate
         month_budget -= q.estimate
     return d

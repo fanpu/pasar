@@ -32,7 +32,7 @@ export interface CloudJob {
   job_spent: number; console_url: string | null;
   needs_more_time: number | null;
   // Why an approved, queued job hasn't launched yet, if the last scheduling pass said.
-  blocked: "budget" | "concurrency" | null;
+  blocked: "budget" | "concurrency" | "storage" | null;
   persist: CloudPersist | null;
 }
 

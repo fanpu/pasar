@@ -513,6 +513,23 @@ class HFProvider(RemoteProvider):
         return [PersistFile(i.path, i.size, _mtime(i)) for i in items
                 if i.type == "file" and i.path.startswith(root)]
 
+    def stored(self) -> dict[int, int]:
+        """Bytes in the target's bucket by job id, with everything that is not a persist dir
+        under 0. One listing of the whole bucket: a network call, made off the tick."""
+        sizes: dict[int, int] = {}
+        try:
+            for i in self.api.list_bucket_tree(self.bucket(), prefix="", recursive=True):
+                if i.type == "file":
+                    top, _, rest = i.path.partition("/")
+                    job = rest.partition("/")[0]
+                    key = int(job) if top == "persist" and job.isdigit() else 0
+                    sizes[key] = sizes.get(key, 0) + i.size
+        except Exception as e:
+            if _status(e) == 404 or type(e).__name__ == "BucketNotFoundError":
+                return {}
+            raise
+        return sizes
+
     def _download_file(self, path: str, out: Path) -> None:
         self.api.download_bucket_files(self.bucket(), [(path, str(out))],
                                        raise_on_missing_files=True)

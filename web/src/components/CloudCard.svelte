@@ -51,6 +51,7 @@
   function heldBy(job: JobView): string {
     const c = job.cloud!;
     if (c.blocked === "concurrency") return `${c.target} is running all it may`;
+    if (c.blocked === "storage") return `waiting for storage space on ${c.target}`;
     if (c.blocked === "budget") return `${c.target}'s budget is spent`;
     return "launches on the next pass";
   }

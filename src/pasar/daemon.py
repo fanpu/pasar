@@ -48,6 +48,7 @@ CLOUD_RATE_TTL = 10  # seconds a target's price list is reused before the provid
 # Seconds a provider's own credit figure is reused before it is read again. It moves by the
 # minute at most, and a read is a billing API call: not worth one per tick.
 CLOUD_CREDIT_TTL = 600
+CLOUD_STORED_TTL = 60  # seconds between readings of what a target's bucket holds
 EXTENSION_MARGIN = 1.1  # buffer added to a projected overrun so one extension does not get
                         # immediately re-flagged by ordinary noise in the next progress report
 USAGE_HISTORY = 1800  # samples per job (an hour at the default 2s tick), current attempt only
@@ -163,6 +164,11 @@ class Daemon:
         # rather than `background`, which tests replace to hold pulls back.
         self._credit: dict[str, tuple[float, Credit | None]] = {}
         self._credit_reading: set[str] = set()
+        # What each storage-limited target's bucket holds, as (read started at, the jobs active
+        # then, bytes by job id or None for unknown), and the targets being read, under
+        # `_credit_lock` and off the tick like the credit figures.
+        self._stored: dict[str, tuple[float, set[int], dict[int, int] | None]] = {}
+        self._stored_reading: set[str] = set()
         self._last_account: dict[str, str] = {}
         self._credit_lock = threading.Lock()
         self.credit_background = background
@@ -432,6 +438,56 @@ class Daemon:
         if not 0 < needed <= left:
             raise Conflict(f"{target.name} needs ${needed:.2f}, only ${left:.2f} in credit "
                            "remains after other reservations")
+
+    def _storage(self, target: CloudTarget) -> tuple[float, dict[int, int]]:
+        """(bytes free for new jobs, bytes stored by job id) on a storage-limited target. Each
+        running job is counted at its full `storage_per_job`, since it is still writing. A
+        bucket not read recently has nothing free: jobs wait rather than risk filling it.
+
+        Never a network call: a stale figure starts a fresh read on `credit_background`."""
+        now, name = self.clock(), target.name
+        with self._credit_lock:
+            cached = self._stored.get(name)
+        if cached is None or now - cached[0] >= CLOUD_STORED_TTL:
+            self._read_stored(name)
+            with self._credit_lock:
+                cached = self._stored.get(name)
+        if cached is None or cached[2] is None or now - cached[0] >= 2 * CLOUD_STORED_TTL:
+            return float("-inf"), {}
+        _, then, sizes = cached
+        # A job that has ended since the reading may have written more after it.
+        writing = then | self._active_on(name)
+        held = {j: max(sizes.get(j, 0), target.storage_per_job) for j in writing}
+        return target.storage_limit - sum({**sizes, **held}.values()), sizes
+
+    def _active_on(self, name: str) -> set[int]:
+        return {j.id for j in self.store.list_jobs(ACTIVE) if j.spec.target == name}
+
+    def _read_stored(self, name: str) -> None:
+        """Start one fresh reading of `name`'s bucket off the tick, unless one is under way."""
+        provider = self.executors[name].provider
+        with self._credit_lock:
+            if name in self._stored_reading:
+                return
+            self._stored_reading.add(name)
+        started, active = self.clock(), self._active_on(name)
+
+        def read() -> None:
+            try:
+                sizes = provider.stored()
+            except Exception:
+                log.exception("%s could not report what it stores", name)
+                sizes = None
+            with self._credit_lock:
+                self._stored[name] = (started, active, sizes)
+                self._stored_reading.discard(name)
+
+        try:
+            self.credit_background(read)
+        except Exception:
+            with self._credit_lock:
+                self._stored_reading.discard(name)
+            raise
 
     def _credit_named(self, name: str) -> Credit | None:
         target = self.cfg.clouds.get(name)
@@ -2512,6 +2568,11 @@ class Daemon:
                     continue
                 queued.append(CloudQueued(job.id, job.bid, job.queue_time, price))
             running = self._running_on(name)
+            storage_left = None
+            if target.storage_limit and queued:
+                storage_left, stored = self._storage(target)
+                queued = [replace(q, storage=max(0, target.storage_per_job - stored.get(q.job_id, 0)))
+                          for q in queued]
             # settled_* and committed, never spent_*: the first pair excludes open attempts,
             # which committed() is already pricing, so each attempt is counted exactly once.
             if target.credits_only:
@@ -2524,12 +2585,14 @@ class Daemon:
                 else:
                     lane = replace(target, monthly_budget=remaining, probe_past_budget=False)
                     decision = decide_cloud(queued, running, lane, spent_day=0, spent_month=0,
-                                            committed=self.ledger.committed(name))
+                                            committed=self.ledger.committed(name),
+                                            storage_left=storage_left)
             else:
                 decision = decide_cloud(queued, running, target,
                                         spent_day=self.ledger.settled_day(name),
                                         spent_month=self.ledger.settled_month(name),
-                                        committed=self.ledger.committed(name))
+                                        committed=self.ledger.committed(name),
+                                        storage_left=storage_left)
             self._gate_modal(decision, target, short, waiting, now)
             self.cloud_decisions[name] = decision
             if decision.probe is not None:

@@ -228,7 +228,8 @@ def cloud_view(daemon, job: Job, pace=_UNKNOWN) -> dict | None:
         # the answer) passes it in rather than paying for the same handful of queries twice.
         "needs_more_time": daemon.needs_more_time(job) if pace is _UNKNOWN else pace,
         # What keeps an approved, queued job from launching on the last scheduling pass:
-        # "budget" or "concurrency" (the target's `max_running`); `None` for any other job, or
+        # "budget", "concurrency" (the target's `max_running`) or "storage" (no room for its
+        # checkpoints under the target's `storage_limit`); `None` for any other job, or
         # one the last pass would have launched. In memory only, like the pass itself.
         "blocked": blocked,
         "persist": persist_view(daemon, job),

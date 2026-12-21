@@ -410,7 +410,7 @@ own lane, evaluated every tick:
    of the line.
 3. A job that doesn't fit the budget blocks the ones behind it (no backfill), so a cheap job can't
    keep taking budget from a larger, higher-bid one. The blocked reason says why (`budget`,
-   `concurrency`).
+   `concurrency`, `storage`).
 
 Bids still order each lane. `--preempt` isn't supported for cloud jobs: the lane has no shared
 resource to take back, and stopping someone's paid-for run to start another one wastes money.
@@ -542,7 +542,7 @@ refusing account's owner's credit, not the sibling's — and each account gets o
 account (named to it, or it has run there) or every account it could go to has refused or can't
 take it. A job blocked on budget or the concurrency cap
 while still queued is not an end reason at all: it stays `queued` with the lane's `blocked` value
-(`budget` or `concurrency`) shown alongside it, not written to the job. The existing `gpu_oom`,
+(`budget`, `concurrency` or `storage`) shown alongside it, not written to the job. The existing `gpu_oom`,
 `signal` and `exit` reasons come from the log scan and the wrapper's exit line as usual.
 `kernel_oom` and `gpu_xid` don't apply.
 
@@ -675,7 +675,17 @@ budget = { daily = 20.0 }
 # starting_credit = 150.0     # prepaid credit you started with; the spend panel shows spent of this
 # base_image = "ghcr.io/astral-sh/uv:python3.12-bookworm"   # the default
 # volumes = { "/data" = "datasets/org/name" }   # a Hub dataset, model, space or bucket
+# storage_limit = "93GiB"     # hold new jobs rather than let the target's bucket pass this
+# storage_per_job = "36GiB"   # what one job may write there; required with storage_limit
 ```
+
+With `storage_limit` set, an approved job launches only if `storage_per_job` fits beside what the
+bucket already holds. Every running job counts as at least `storage_per_job`, since it is still
+writing, and a finished job counts until its results have been pulled and deleted. Otherwise the
+job waits as `blocked: storage`. pasard reads the bucket at most once a minute, and holds new jobs
+while it cannot. It does not stop a running job that writes more than `storage_per_job`, and it
+does not see storage used outside the target's bucket. Sizes are binary: Hugging Face's 100 GB of
+free private storage is 93 GiB.
 
 Install the SDK with `uv pip install 'pasar[hf]'` and log in with
 `hf auth login`. Every other key works as it does for Modal. The provider behaves differently

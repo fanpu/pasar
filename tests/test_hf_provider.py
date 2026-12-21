@@ -322,3 +322,10 @@ def test_credit_counts_spend_against_the_starting_credit(hf):
     assert (credit.used, credit.limit) == (137.5, 150.0)
     p.target.starting_credit = 10.0  # topped up past it: fall back to the bare balance
     assert (p.credit().used, p.credit().limit) == (0.0, 12.5)
+
+
+def test_stored_adds_up_the_bucket_by_job(hf):
+    p, api = hf
+    api.bucket.update({"persist/1/ckpt/a.pt": b"aaaa", "persist/1/b.txt": b"b",
+                       "persist/12/c.pt": b"cc", "envs/x.tar": b"eee"})
+    assert p.stored() == {1: 5, 12: 2, 0: 3}
