@@ -43,6 +43,7 @@ function project(snap: CpuSnapshot, now: number): Map<number, { slot: number; st
   for (const r of queued) {
     // The server may report a project cap first. A free slot alone cannot predict
     // when enough RAM will be released, even if the job has another blocker.
+    if (snap.maintenance != null) continue; // nothing starts, so there is no time to project
     if (snap.memory_bytes != null && r.blocked?.startsWith("RAM")) continue;
     const request = r.mem_request ?? snap.memory_bytes;
     if (availableRam != null && request != null && request > availableRam) continue;

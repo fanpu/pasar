@@ -13,6 +13,7 @@
   } from "./lib/jobfilter";
   import Header from "./components/Header.svelte";
   import Banner from "./components/Banner.svelte";
+  import Maintenance from "./components/Maintenance.svelte";
   import Tiles from "./components/Tiles.svelte";
   import CloudCard from "./components/CloudCard.svelte";
   import Timeline from "./components/Timeline.svelte";
@@ -369,6 +370,11 @@
     return row && "id" in row ? jobKey({ id: -row.id, machine: row.machine }) : null;
   });
 
+  function maintenanceChanged(): void {
+    void cpu.refresh();
+    void clusterPoll.refresh();
+  }
+
   function openSubmit(): void {
     showSubmit = true;
   }
@@ -402,10 +408,17 @@
         <section class="machine" class:down={!m.reachable}>
           <div class="mname">
             <b>{m.name}</b>
+            {#if m.cpu?.maintenance != null}<span class="mtag">maintenance</span>{/if}
             {#if !m.reachable}<span class="small faint">{m.lastSeen === null ? "never reached" : `last seen ${hm(m.lastSeen)}`}</span>{/if}
           </div>
-          <div class="mtiles">
+          <div class="mbody">
+            {#if m.cpu && m.cpu.maintenance !== undefined}
+              <Maintenance name={m.name} peer={m.self ? null : m.name} since={m.cpu.maintenance} reachable={m.reachable}
+                jobs={[...m.jobs, ...m.cpuJobs]} onchanged={maintenanceChanged} />
+            {/if}
+            <div class="mtiles">
             <Tiles status={gpuStatus(m.status)} modal={m.modal} jobs={[...m.jobs, ...m.cpuJobs]} gpu={m.gpu} cpu={m.cpu} cpuHistory={m.cpuHistory} />
+            </div>
           </div>
         </section>
       {/if}
@@ -425,6 +438,10 @@
     {/each}
     <ModalQueue onopen={openModal} poll={modal} snapshot={modalMerged} />
   {:else}
+  {#if cpu.snapshot && cpu.snapshot.maintenance !== undefined}
+    <Maintenance name="this machine" peer={null} since={cpu.snapshot.maintenance}
+      jobs={[...(live.snapshot?.jobs ?? []), ...cpuList]} onchanged={maintenanceChanged} />
+  {/if}
   {#if live.snapshot || !scheduler}
     <Tiles status={localGpu} jobs={[...(live.snapshot?.jobs ?? []), ...cpuList]} gpu={live.gpu}
       cpu={cpu.snapshot} {cpuHistory} modal={modal.snapshot} />
@@ -522,6 +539,7 @@
   /* One row of tiles per machine in a cluster, named at the left. */
   .machine { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 10px; align-items: start; }
   .mname { margin-top: 26px; display: flex; flex-direction: column; gap: 2px; font-weight: 900; overflow-wrap: anywhere; }
+  .mtag { align-self: flex-start; font-size: 10.5px; padding: 1px 6px; border-radius: 99px; background: var(--stop-bg); color: #8a5a12; white-space: nowrap; }
   .machine.down .mtiles { opacity: .45; filter: grayscale(1); }
   @media (max-width: 760px) {
     .machine { grid-template-columns: 1fr; gap: 0; }

@@ -84,7 +84,7 @@
     if (job.state === "queued" || job.state === "awaiting") {
       const [lv, ls] = lostFact(job);
       const starts = job.projected.length > 0 ? `~${hm(job.projected[0][0])}` : "–";
-      const startsSub = job.projected.length > 0 ? "projected" : "not scheduled yet";
+      const startsSub = job.projected.length > 0 ? "projected" : job.held ? "held for maintenance" : "not scheduled yet";
       const needsV = job.cloud?.gpu ?? (job.mode === "whole" ? "whole GPU" : fmtGib(job.mem_request));
       const needsS = job.cloud?.target ?? (job.mode === "whole" ? "" : `reserves ${fmtGib(job.limit)}`);
       return [

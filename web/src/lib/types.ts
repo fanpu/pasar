@@ -51,6 +51,8 @@ export interface JobView {
   progress: { step: number | null; total_steps: number | null; ts: number } | null;
   last_checkpoint: { step: number | null; ts: number } | null;
   projected: [number, number][];
+  /** Queued on a machine in maintenance. */
+  held?: boolean;
   spans: Span[];
   cloud: CloudJob | null;
   /** Set only on CPU jobs, which the dashboard builds from `/api/cpu` (see lib/cpujobs.ts). */
@@ -210,6 +212,8 @@ export interface CpuSnapshot {
   /** Whether the native job stream is available, including on cloud-only schedulers. */
   gpu_dashboard: boolean;
   capacity: { max_jobs: number; threads_per_job: number } | null;
+  /** When this machine went into maintenance; null when it is not. Absent from an older pasard. */
+  maintenance?: number | null;
   /** Pool budget and reservations in bytes, separate from the host's physical RAM. */
   memory_bytes?: number | null;
   memory_reserved?: number;

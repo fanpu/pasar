@@ -148,6 +148,10 @@ export function setBid(id: number, bid: number, preempt: boolean, machine: strin
 export function restartJob(id: number, body?: RestartBody, machine: string | null = null): Promise<JobView> {
   return request("POST", at(machine, `jobs/${id}/restart`), body);
 }
+/** Holds or releases every job that would start on a machine; running ones carry on. */
+export function setMaintenance(on: boolean, machine: string | null = null): Promise<{ maintenance: number | null }> {
+  return request("POST", at(machine, "maintenance"), { on });
+}
 export function submitJob(body: SubmitBody): Promise<JobView> {
   return request("POST", "/api/jobs", body);
 }

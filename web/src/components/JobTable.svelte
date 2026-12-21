@@ -230,7 +230,7 @@
 
   function queuedStart(job: JobView): string {
     if (job.cpu) return job.cpu.blocked ?? (job.cpu.starts !== null ? `starts ~${hm(job.cpu.starts)}` : `#${job.cpu.position} in line`);
-    return job.projected.length > 0 ? `starts ~${hm(job.projected[0][0])}` : "waiting";
+    return job.projected.length > 0 ? `starts ~${hm(job.projected[0][0])}` : job.held ? "held for maintenance" : "waiting";
   }
 
   function queuedSub(job: JobView): string {
