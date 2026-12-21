@@ -100,6 +100,10 @@ class SubmitBody(BaseModel):
     _bounded_mixed = field_validator("time", "mem", "grace")(_bounded)
 
 
+class MaintenanceBody(BaseModel):
+    on: bool
+
+
 class RemoteJobBody(BaseModel):
     """The first line of `POST /api/remote/jobs`: a job sent from another machine, whose code
     follows as a tar. `rel_cwd` is the working directory inside that code."""
@@ -532,7 +536,7 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
     _add_dashboard_routes(app, cfg, webui_dir, gpu_dashboard=True, recorder=cpu_recorder,
                           modal_recorder=modal_recorder, cluster=cluster, snapshot=snapshot,
                           submit_gpu=submit if daemon.executor is not None else None,
-                          cloud_spend=cloud_spend)
+                          cloud_spend=cloud_spend, wake=wake)
     return app
 
 
@@ -651,7 +655,7 @@ def _wait_reasons(held: int, slots: int, limits: list[int],
 def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, gpu_dashboard: bool,
                           recorder: CpuRecorder | None, cluster: Cluster | None = None,
                           modal_recorder: ModalRecorder | None = None, snapshot=None, submit_gpu=None,
-                          cloud_spend=None):
+                          cloud_spend=None, wake=lambda: None):
     recorder = CpuRecorder() if recorder is None else recorder
     cluster = Cluster(cfg.cluster) if cluster is None else cluster
     spend = Spend()
@@ -685,11 +689,19 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         return {
             "gpu_dashboard": gpu_dashboard,
             "capacity": asdict(capacity) if capacity else None,
+            "maintenance": cpu.maintenance_since(recorder.directory),
             "memory_bytes": recorder.memory_bytes,
             "memory_reserved": recorder.memory_reserved,
             "host": recorder.host(),
             "jobs": _cpu_jobs(),
         }
+
+    @app.post("/api/maintenance")
+    async def maintenance(body: MaintenanceBody):
+        """Hold or release every job that would start on this machine. Running jobs carry on."""
+        since = await asyncio.to_thread(cpu.set_maintenance, recorder.directory, body.on)
+        wake()
+        return {"maintenance": since}
 
     def _cpu_jobs() -> list[dict]:
         started = {r["cpu_id"]: r for r in remote.records() if r.get("kind") == "cpu"}
@@ -702,6 +714,9 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
             reasons = _wait_reasons(held, capacity.max_jobs, limits, [j["blocked"] for j in queued])
             for job, reason in zip(queued, reasons):
                 job["blocked"] = reason
+        if cpu.maintenance_since(recorder.directory) is not None:
+            for job in queued:
+                job["blocked"] = "held for maintenance"
         jobs = []
         for job in rows:
             record = started.get(job["id"])
