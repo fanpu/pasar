@@ -787,3 +787,17 @@ def test_cloud_shows_what_is_known_to_be_stored_per_target(client, capsys, cloud
     code, out = run(client, capsys, "cloud", "--json")
     [target] = json.loads(out.out)["targets"]
     assert target["known_stored_bytes"] == GiB // 2 and target["known_stored_jobs"] == 1
+
+
+def test_maintenance_says_when_it_is_safe_to_shut_down(client, capsys, daemon, executor, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in ("first", "second"):
+        run(client, capsys, "submit", "--time", "1h", "--note", "t", "--name", name, "--", "x")
+    daemon.tick()
+    code, (out, _) = run(client, capsys, "maintenance", "on")
+    assert code == 0 and "1 queued job(s) held" in out and "Waiting for 1 running" in out
+    executor.exit("pasar-job-1-1")
+    daemon.tick()
+    assert "safe to shut down" in run(client, capsys, "maintenance")[1].out
+    assert "held (maintenance)" in run(client, capsys, "ls")[1].out
+    assert "is off" in run(client, capsys, "maintenance", "off")[1].out

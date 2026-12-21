@@ -199,6 +199,9 @@ def _machine(name, me, *, cpu_slots=None, cpu_states=(), budget=None, reserved=0
      ["--mem", "30"], "spark"),
     ([_machine("big", False, free=10, queued=1), _machine("spark", True, free=10, queued=2)],
      ["--mem", "30"], "big"),
+    # A machine in maintenance starts nothing, however free it is.
+    ([{**_machine("spark", True, free=90), "cpu": {"maintenance": 1.0}},
+      _machine("big", False, free=10, queued=3)], ["--mem", "30"], "big"),
 ])
 def test_on_any_prefers_a_machine_that_can_start_now_then_this_one(machines, argv, chosen):
     args = build_parser().parse_args(["submit", "--note", "t", "--note", "t", "--on", "any", "--time", "1h", *argv,

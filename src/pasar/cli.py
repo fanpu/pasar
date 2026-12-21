@@ -145,7 +145,7 @@ def _when(job: dict) -> str:
     if job["state"] == "queued":
         if job["projected"]:
             return "starts ~" + time.strftime("%H:%M", time.localtime(job["projected"][0][0]))
-        return "blocked"
+        return "held (maintenance)" if job.get("held") else "blocked"
     ended = job.get("end_time")
     return "ended " + time.strftime("%H:%M", time.localtime(ended)) if ended else ""
 
@@ -494,6 +494,9 @@ def build_parser() -> Parser:
     pl.add_argument("--keep", action="store_true", help="leave the remote copy in place instead of deleting it once verified")
 
     add("status", "machine and memory pool status")
+    mt = add("maintenance", "hold new jobs on this machine so it can be shut down once the "
+                            "running ones finish; the queue is kept, also across a reboot")
+    mt.add_argument("switch", nargs="?", choices=("on", "off"), help="omit to see the state")
     c = add("cloud", "cloud targets: budgets, spend, rates and jobs awaiting approval")
     csub = c.add_subparsers(dest="cloud_cmd")
     chk = csub.add_parser("check", help="verify every configured target's profile, workspace "
@@ -664,6 +667,34 @@ def run(args, client: httpx.Client) -> int:
                 out(job) if out else print(f"{label} still {job['state']}")
                 return WAIT_TIMEOUT
             time.sleep(args.interval)
+    elif args.cmd == "maintenance":
+        if args.switch:
+            call(client, "POST", "/api/maintenance", json={"on": args.switch == "on"})
+        body = call(client, "GET", "/api/cpu")
+        since = body["maintenance"]
+        cpu_running = sum(j["state"] == "running" for j in body["jobs"])
+        # A CPU-only pasard has no GPU jobs to list.
+        jobs = call(client, "GET", "/api/jobs") if body["gpu_dashboard"] else []
+        local = [j for j in jobs if not j["cloud"]]
+        gpu_running = [j for j in local if j["state"] in ("running", "stopping")]
+        queued = sum(j["state"] == "queued" for j in local)
+        cpu_queued = sum(j["state"] == "queued" for j in body["jobs"])
+        running = len(gpu_running) + cpu_running
+        if out:
+            out({"maintenance": since, "running": running, "queued": queued,
+                 "cpu_queued": cpu_queued, "safe_to_shut_down": since is not None and not running})
+        elif since is None:
+            print("Maintenance is off. Jobs start as usual.")
+        else:
+            print(f"Maintenance is on since {_clock(since)}. {queued} queued job(s) held.")
+            if running:
+                left = max((j["remaining"] for j in gpu_running), default=0)
+                print(f"Waiting for {running} running job(s) to finish"
+                      + (f", about {fmt_duration(left)} left." if left and not cpu_running else "."))
+            else:
+                print("No jobs are running here: safe to shut down.")
+            if cpu_queued:
+                print(f"{cpu_queued} waiting CPU job(s) will be lost if the machine shuts down.")
     elif args.cmd == "status":
         s = call(client, "GET", "/api/status")
         if out:
@@ -671,6 +702,8 @@ def run(args, client: httpx.Client) -> int:
         elif s.get("local_gpu") is False:
             print("No local GPU. Use pasar cloud for cloud targets and pasar cpu status for CPU jobs.")
         else:
+            if s.get("maintenance") is not None:
+                print("maintenance is on: nothing new starts (pasar maintenance off to end it)")
             print(f"pool      {fmt_gib(s['reserved'])} reserved of {fmt_gib(s['pool'])}, "
                   f"{fmt_gib(max(0, s['free']))} free")
             print(f"external  {fmt_gib(s['external'])} used outside pasar")
@@ -702,6 +735,7 @@ def choose_machine(cluster: dict, args) -> tuple[str, str]:
     for m in cluster["machines"]:
         if not m["reachable"]:
             continue
+        held = (m.get("cpu") or {}).get("maintenance") is not None
         if args.cpu:
             if not m.get("cpu"):
                 continue
@@ -729,7 +763,7 @@ def choose_machine(cluster: dict, args) -> tuple[str, str]:
                          for j in m["snapshot"]["jobs"])
             can = status["free"] >= (mem if mem is not None else status["pool"]) and queued == 0
             room = f"{fmt_gib(max(0, status['free']))} GPU memory free"
-        rows.append((not can, queued, not m["self"], m["name"], room))
+        rows.append((held, held or not can, queued, not m["self"], m["name"], room))
     if not rows:
         if rejected:
             if mem is None:
@@ -737,10 +771,12 @@ def choose_machine(cluster: dict, args) -> tuple[str, str]:
             raise ApiError(f"--mem {args.mem} exceeds every reachable CPU pool's RAM budget")
         kind = "CPU queue" if args.cpu else "GPU"
         raise ApiError(f"--on any: no reachable machine has a {kind}")
-    cannot, queued, _, name, room = min(rows)
+    held, cannot, queued, _, name, room = min(rows)
+    if held:
+        return name, f"--on any: {name}, held until its maintenance ends"
     if not cannot:
         return name, f"--on any: {name}, where it can start now ({room})"
-    others = ", ".join(f"{r[3]} {r[1]}" for r in sorted(rows) if r[3] != name)
+    others = ", ".join(f"{r[4]} {r[2]}" for r in sorted(rows) if r[4] != name)
     return name, (f"--on any: {name}, where the fewest jobs are queued ahead ({queued}"
                   + (f"; {others}" if others else "") + ")")
 
