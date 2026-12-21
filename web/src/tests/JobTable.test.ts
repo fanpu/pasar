@@ -13,6 +13,14 @@ vi.mock("../lib/api", async (importOriginal) => {
 });
 
 describe("JobTable", () => {
+  it("can reveal older jobs when none finished in the last 48 hours", async () => {
+    render(JobTable, { jobs: [job({ state: "completed", end_time: NOW - 172801 })],
+      pool: GIB, now: NOW, selected: null, onopen: () => {} });
+    expect(screen.queryByText("Recently finished")).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: /Show older jobs/ }));
+    expect(screen.getAllByText("Finished").length).toBeGreaterThan(0);
+  });
+
   it("shows group headings in order and omits empty groups", () => {
     const { container } = render(JobTable, {
       jobs: [

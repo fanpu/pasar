@@ -5,7 +5,7 @@
   import { jobKey } from "../lib/cluster";
   import { cpuRamRequest } from "../lib/cpujobs";
   import { mascot } from "../lib/mascot.svelte";
-  import { EMPTY_FILTER, effectiveSort, isActive, type Filter, type SortKey, type StateFilter } from "../lib/jobfilter";
+  import { EMPTY_FILTER, recentFinish, effectiveSort, isActive, type Filter, type SortKey, type StateFilter } from "../lib/jobfilter";
   import FilterBar from "./FilterBar.svelte";
   import JobsLayout from "./JobsLayout.svelte";
   import JobChip from "./JobChip.svelte";
@@ -155,6 +155,11 @@
     jobs: JobView[];
   }
 
+  let showOlder = $state(false);
+  const finishedJobs = $derived(jobs.filter((j) => FINISHED_STATES.has(j.state)));
+  const recent = $derived(finishedJobs.filter((j) => recentFinish(j, now)));
+  const olderCount = $derived(finishedJobs.length - recent.length);
+
   const groups = $derived.by((): Group[] => {
     const running = jobs.filter(isLive).sort((a, b) => (a.start_time ?? 0) - (b.start_time ?? 0));
     // Cloud jobs waiting on a person to approve their cost (State.AWAITING), grouped above
@@ -162,12 +167,12 @@
     // where a queued job is just waiting its turn.
     const awaiting = jobs.filter((j) => j.state === "awaiting").sort(queuedCompare);
     const queued = jobs.filter((j) => j.state === "queued").sort(queuedCompare);
-    const finished = jobs.filter((j) => FINISHED_STATES.has(j.state)).sort((a, b) => (b.end_time ?? 0) - (a.end_time ?? 0));
+    const finished = [...(showOlder ? finishedJobs : recent)].sort((a, b) => (b.end_time ?? 0) - (a.end_time ?? 0));
     const result: Group[] = [];
     if (running.length > 0) result.push({ label: "Running", jobs: running });
     if (awaiting.length > 0) result.push({ label: "Awaiting approval", jobs: awaiting });
     if (queued.length > 0) result.push({ label: "Queued", jobs: queued });
-    if (finished.length > 0) result.push({ label: "Recently finished", jobs: finished });
+    if (finished.length > 0) result.push({ label: showOlder ? "Finished" : "Recently finished", jobs: finished });
     return result;
   });
 
@@ -447,7 +452,7 @@
         {/if}
       </div>
     {/if}
-  {:else}
+  {:else if active || groups.length}
     <JobsLayout label="Jobs">
       {#snippet headers()}
           <th class:sorted={isSorted("id")}><button type="button" class="hcell" onclick={() => onSort("id")}>job{#if isSorted("id")}<span class="arr">{arrow()}</span>{/if}</button></th>
@@ -488,6 +493,11 @@
       {/snippet}
     </JobsLayout>
   {/if}
+  {#if !active && olderCount}
+    <button class="link older" type="button" aria-expanded={showOlder} onclick={() => showOlder = !showOlder}>
+      {showOlder ? "Hide" : "Show"} older jobs ({olderCount}) · over 48h
+    </button>
+  {/if}
   {#if finishedCpu.length}
     <details bind:open={historyOpen}>
       <summary class="small dim">Finished CPU jobs ({finishedCpu.length})</summary>
@@ -513,6 +523,7 @@
 </div>
 
 <style>
+  .older { min-height: 44px; font-weight: 800; }
   summary { margin-top: 10px; cursor: pointer; }
   .card-head b { min-width: 0; overflow-wrap: anywhere; }
   .card-head .bid { white-space: nowrap; }

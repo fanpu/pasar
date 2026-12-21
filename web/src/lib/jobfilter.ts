@@ -2,6 +2,11 @@
 // (see router.svelte.ts); this module only parses/serializes it and applies it to a job list.
 import type { JobState, JobView, ModalHistoryJob, ModalQueueJob } from "./types";
 
+// Keep jobs without a recorded finish time visible.
+export function recentFinish(job: JobView, now: number): boolean {
+  return job.end_time === null || job.end_time >= now - 48 * 3600;
+}
+
 export type SortKey = "id" | "name" | "state" | "bid" | "memory" | "time" | "submitted" | "ended" | "by";
 export type StateFilter = "running" | "awaiting" | "queued" | "completed" | "failed" | "cancelled";
 export interface Sort { key: SortKey; desc: boolean }
