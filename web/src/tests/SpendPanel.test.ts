@@ -15,14 +15,16 @@ const projects = [{ name: "blue", daily: [4, 0, 2] }, { name: "red", daily: [1, 
 const button = (name: string) => screen.getByRole("button", { name });
 
 describe("Spend by project", () => {
-  it("keeps the account view for tracker files without project history", () => {
+  it("keeps the account view for tracker files without project history", async () => {
     render(SpendPanel, { spend, now: 2 });
+    await fireEvent.click(screen.getByRole("button", { name: /Spend/ }));
     expect(screen.getByRole("table", { name: "Monthly spend" })).toBeInTheDocument();
     expect(screen.queryByText("Spend by project")).not.toBeInTheDocument();
   });
 
   it("shows the unassigned difference, daily breakdown and cumulative totals", async () => {
     render(SpendPanel, { spend: { ...spend, projects }, now: 2 });
+    await fireEvent.click(screen.getByRole("button", { name: /Spend/ }));
     expect(screen.getByText(/\$5.00 of \$15.00/)).toBeInTheDocument();
     expect(button("blue $6.00")).toBeInTheDocument();
     expect(button("Cumulative")).toHaveAttribute("aria-pressed", "true");
@@ -50,6 +52,7 @@ describe("Spend by project", () => {
     const accounts = [...spend.accounts, { ...spend.accounts[0], name: "other", error: true }];
     const many = Array.from({ length: 9 }, (_, i) => ({ name: `study-${i}`, daily: [0.001] }));
     render(SpendPanel, { spend: { ...spend, projects: many, accounts }, now: 2 });
+    await fireEvent.click(screen.getByRole("button", { name: /Spend/ }));
     expect(screen.getByText("Some accounts could not be read.")).toBeInTheDocument();
     expect(button("Through Jan 1, $0.01")).toBeInTheDocument();
     const chart = screen.getByRole("region", { name: "Spend by project" });
@@ -73,6 +76,11 @@ it("joins queue aliases to one spending row and retains untracked jobs", async (
   const onopen = vi.fn();
   try {
     render(ModalQueue, { poll, snapshot, onopen });
+    const toggle = await screen.findByRole("button", { name: /Cloud jobs and spend/ });
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByText(/1 running · 1 queued/)).toBeInTheDocument();
+    expect(screen.getByText(/\$15.00 credits left/)).toBeInTheDocument();
+    await fireEvent.click(toggle);
     const expand = await screen.findByRole("button", { name: "workspace · 1 running · 0 queued" });
     expect(screen.queryByText("trainer")).toBeNull();
     expect(button("extra · 0 running · 1 queued")).toBeInTheDocument();

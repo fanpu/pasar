@@ -10,6 +10,7 @@
     spend: SpendSnapshot; now: number; failed?: boolean;
     accounts?: ModalAccount[]; jobs?: Snippet<[ModalAccount[]]>; finished?: Snippet;
   } = $props();
+  let open = $state(false);
   let expanded = $state<string[]>([]);
   const withQueue = $derived(!!jobs && accounts.length > 0);
 
@@ -83,7 +84,9 @@
 
 <section class="spend small" aria-label="Spend">
   <div class="head">
-    <h4>{jobs ? "Cloud jobs and spend" : "Spend"}{spend.month ? ` · ${spend.month}` : ""}</h4>
+    <h4><button type="button" class="link" aria-expanded={open} onclick={() => open = !open}>
+      <span aria-hidden="true">{open ? "▾" : "▸"}</span> {jobs ? "Cloud jobs and spend" : "Spend"}{spend.month ? ` · ${spend.month}` : ""}
+    </button></h4>
     <span class:warn={stale || spend.status === "unknown"}>
       {#if spend.status === "unknown"}
         tracker data unavailable
@@ -93,7 +96,15 @@
     </span>
     {#if spend.link}<a href={spend.link} target="_blank" rel="noopener">tracker ↗</a>{/if}
   </div>
-  {#if spend.accounts.length}
+  {#if !open}
+    <div class="summary">
+      {#if jobs}<span>{all.running} running · {all.queued} queued</span>{/if}
+      {#if readable.length}
+        <span>{money(total(remaining))} credits left · {money(total(a => a.billed))} billed</span>
+      {/if}
+      {#if readable.length < spend.accounts.length}<span class="warn">{readable.length} of {spend.accounts.length} accounts reporting</span>{/if}
+    </div>
+  {:else if spend.accounts.length}
     <table aria-label="Monthly spend">
       <thead>
         <tr>
@@ -176,6 +187,8 @@
 </section>
 
 <style>
+  h4 button { min-height: 40px; text-align: left; font: inherit; }
+  .summary { display: flex; flex-wrap: wrap; gap: 4px 14px; font-weight: 800; }
   .activity { text-align: left; white-space: nowrap; }
   .activity button { cursor: pointer; font: inherit; color: #38689d; background: #eff5fc; border: 0; border-radius: 8px; padding: 2px 6px; font-weight: 900; }
   .activity button:hover, .activity button[aria-expanded="true"] { background: #dbeafb; }
