@@ -5,6 +5,7 @@
   import { jobKey } from "../lib/cluster";
   import { cpuRamRequest } from "../lib/cpujobs";
   import { mascot } from "../lib/mascot.svelte";
+  import { dayLabel, when } from "../lib/timeline";
   import { EMPTY_FILTER, recentFinish, effectiveSort, isActive, type Filter, type SortKey, type StateFilter } from "../lib/jobfilter";
   import FilterBar from "./FilterBar.svelte";
   import JobsLayout from "./JobsLayout.svelte";
@@ -246,6 +247,20 @@
     return sparks[jobKey(job)] ?? null;
   }
 
+  // A CPU job that got a slot straight away has no recorded submit time, only its start.
+  function submitWord(job: JobView): string {
+    return job.cpu && job.start_time === job.submit_time ? "started" : "submitted";
+  }
+
+  function datesTitle(job: JobView): string {
+    const at = (ts: number) => `${dayLabel(ts)} ${hm(ts)}`;
+    return [
+      `${submitWord(job)} ${at(job.submit_time)}`,
+      job.start_time !== null && job.start_time !== job.submit_time ? `started ${at(job.start_time)}` : "",
+      job.end_time !== null ? `ended ${at(job.end_time)}` : "",
+    ].filter(Boolean).join("\n");
+  }
+
   function cardMeta(job: JobView): string {
     if (job.cpu) {
       const time = isLive(job) ? `${dur(job.run_time)} ${expectedText(job)}`.trim()
@@ -259,7 +274,7 @@
     if (job.state === "queued" || job.state === "awaiting") {
       return `${queuedStart(job)} · ${job.cloud !== null ? `${job.cloud.gpu} · ${job.cloud.target}` : job.mode === "whole" ? "whole GPU" : fmtGib(job.limit)}`;
     }
-    return `ran ${dur(job.run_time)} · ended ${hm(job.end_time ?? now)}`;
+    return `ran ${dur(job.run_time)} · ended ${when(job.end_time ?? now, now)}`;
   }
 
   function open(job: JobView): void {
@@ -293,6 +308,10 @@
 
 {#snippet row(job: JobView)}
   <tr class="row" class:sel={selected === jobKey(job)} class:stale={job.stale} tabindex="0" onclick={() => open(job)} onkeydown={(e) => onActivate(e, job)}>
+    <td class="when" title={datesTitle(job)}>
+      <div class="small">{dayLabel(job.submit_time)}</div>
+      <div class="small faint">{submitWord(job) === "started" ? "started " : ""}{hm(job.submit_time)}</div>
+    </td>
     <td>
       <div class="jid">
         <JobSprite {job} />
@@ -350,7 +369,7 @@
         <div class="small">{queuedStart(job)}</div>
         <div class="small faint">{queuedSub(job)}</div>
       {:else}
-        <div class="small">ended {hm(job.end_time ?? now)}</div>
+        <div class="small">ended {when(job.end_time ?? now, now)}</div>
         <div class="small faint">ran {dur(job.run_time)}</div>
       {/if}
     </td>
@@ -395,10 +414,11 @@
         <div class="meta">
           <StatePill {job} />{@render cloudBadge(job)}
           {#if job.state === "failed"}
-            <span class="fail">{jobSub(job).text}</span> · {hm(job.end_time ?? now)}
+            <span class="fail">{jobSub(job).text}</span> · {when(job.end_time ?? now, now)}
           {:else}
             {cardMeta(job)}
           {/if}
+          · {submitWord(job)} {when(job.submit_time, now)}
         </div>
         {#if isLive(job)}
           <div class="bar"><i style="width: {timePct(job)}%; background: linear-gradient(90deg, #a9d8f5, #cdbcf5)"></i></div>
@@ -455,6 +475,7 @@
   {:else if active || groups.length}
     <JobsLayout label="Jobs">
       {#snippet headers()}
+          <th class:sorted={isSorted("submitted")}><button type="button" class="hcell" onclick={() => onSort("submitted")}>submitted{#if isSorted("submitted")}<span class="arr">{arrow()}</span>{/if}</button></th>
           <th class:sorted={isSorted("id")}><button type="button" class="hcell" onclick={() => onSort("id")}>job{#if isSorted("id")}<span class="arr">{arrow()}</span>{/if}</button></th>
           <th class:sorted={isSorted("state")}><button type="button" class="hcell" onclick={() => onSort("state")}>state{#if isSorted("state")}<span class="arr">{arrow()}</span>{/if}</button></th>
           <th class:sorted={isSorted("bid")}><button type="button" class="hcell" onclick={() => onSort("bid")}>bid{#if isSorted("bid")}<span class="arr">{arrow()}</span>{/if}</button></th>
@@ -470,7 +491,7 @@
           {/each}
         {:else}
           {#each groups as group (group.label)}
-            <tr class="group"><td colspan="7">{group.label}</td></tr>
+            <tr class="group"><td colspan="8">{group.label}</td></tr>
             {#each group.jobs as job (jobKey(job))}
               {@render row(job)}
             {/each}
@@ -551,6 +572,7 @@
 
   .bar i.over { background: var(--stop); }
 
+  td.when { white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.metric { min-width: 132px; }
   .mhead { font-size: 11.5px; font-weight: 700; color: var(--ink-2); display: flex; align-items: baseline; gap: 5px; }
   .mkey { text-transform: lowercase; color: var(--ink-3); max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -2,6 +2,7 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/sve
 import { afterEach, describe, expect, it, vi } from "vitest";
 import JobTable from "../components/JobTable.svelte";
 import * as api from "../lib/api";
+import { cpuJobs } from "../lib/cpujobs";
 import { EMPTY_FILTER, type Filter } from "../lib/jobfilter";
 import { mascot } from "../lib/mascot.svelte";
 import { GIB, job, NOW } from "./fixtures";
@@ -53,6 +54,16 @@ describe("JobTable", () => {
     const table = container.querySelector("table")!;
     // 1 header + 3 group headings + 4 job rows
     expect(within(table).getAllByRole("row").length).toBe(8);
+  });
+
+  it("leads each row with its submit date, and says when only a CPU job's start is known", () => {
+    const [cpu] = cpuJobs({ slots: 1, threads_per_slot: 1, jobs: [{ id: "a", state: "running", slot: 0, queued_at: null, started_at: NOW - 600 }] } as never, NOW);
+    const { container } = render(JobTable, {
+      jobs: [job({ id: 1, submit_time: NOW - 86400 }), cpu],
+      pool: GIB, now: NOW, selected: null, onopen: () => {},
+    });
+    const cells = Array.from(container.querySelectorAll("tr.row td:first-child")).map((td) => td.textContent!.replace(/\s+/g, " ").trim());
+    expect(cells).toEqual(["Sep 21 started 14:16", "Sep 20 14:26"]);
   });
 
   it("shows the memory meter for a running shared job", () => {
@@ -153,7 +164,7 @@ describe("JobTable", () => {
       onopen: () => {},
     });
     const headers = Array.from(container.querySelectorAll("thead th")).map((th) => th.textContent);
-    expect(headers).toEqual(["job", "state", "bid", "resources", "time", "metric", "by"]);
+    expect(headers).toEqual(["submitted", "job", "state", "bid", "resources", "time", "metric", "by"]);
     expect(screen.queryByText("11m")).toBeNull();
   });
 
