@@ -393,6 +393,8 @@ def build_parser() -> Parser:
     cpu_run.add_argument("--name", help="label shown in queue status (default: executable name)")
     cpu_run.add_argument("--time", help="estimated runtime shown on the dashboard, e.g. 2h30m")
     cpu_run.add_argument("--mem", help="estimated peak RAM, e.g. 2G (required in pools with a RAM budget)")
+    cpu_run.add_argument("--mps", action="store_true",
+                         help="the command uses the Mac's GPU: run one --mps job at a time")
     cpu_run.add_argument("command", nargs=argparse.REMAINDER,
                          help="command and arguments, following --")
     cpu_status.add_argument("--json", action="store_true", help="machine-readable output")
@@ -440,6 +442,8 @@ def build_parser() -> Parser:
     s.add_argument("--cpu", action="store_true",
                    help="queue a background CPU job in the machine's CPU slots instead of a "
                         "GPU job; its output is kept for `pasar` logs on the dashboard")
+    s.add_argument("--mps", action="store_true",
+                   help="with --cpu, the job uses the Mac's GPU: run one --mps job at a time")
     s.add_argument("--gpu", help="cloud only: GPU type, e.g. H100 or H100:4")
     s.add_argument("--data", action="append", default=[],
                    help="cloud only: not wired up yet (rejected) — a cloud job's input data "
@@ -528,6 +532,10 @@ def run(args, client: httpx.Client) -> int:
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not command:
             raise SystemExit(EX_USAGE)
+        if args.mps and not args.cpu:
+            raise ApiError("--mps needs --cpu: a Mac GPU job runs in a CPU slot")
+        if args.mps and args.target == "any":
+            raise ApiError("--mps needs a named Mac, not --on any")
         cwd = os.path.abspath(args.cwd or os.getcwd())
         machine = None
         if args.target != "local":
@@ -543,7 +551,7 @@ def run(args, client: httpx.Client) -> int:
                 return submit_remote(client, args, machine, cluster["self"], command, cwd, out)
         if args.cpu:
             body = {"argv": command, "cwd": cwd, "time": args.time, "name": args.name,
-                    "mem": args.mem}
+                    "mem": args.mem, "mps": args.mps}
             result = call(client, "POST", "/api/cpu/jobs", json=body)
             if out:
                 out(result)
@@ -785,7 +793,7 @@ def submit_remote(client: httpx.Client, args, machine: str, origin: str, command
                   cwd: str, out) -> int:
     """Bundle the code around `cwd` and send the job from `origin`, this machine, to `machine`
     through this machine's pasard."""
-    job = {"argv": command, "time": args.time, "cpu": args.cpu, "name": args.name,
+    job = {"argv": command, "time": args.time, "cpu": args.cpu, "mps": args.mps, "name": args.name,
            "note": args.note, "tags": args.tag, "submitter": args.by or getpass.getuser(),
            "mem": args.mem, "bid": args.bid, "preempt": args.preempt,
            "preemptible": not args.non_preemptible, "grace": args.grace,
@@ -989,7 +997,7 @@ def run_cpu(args: argparse.Namespace) -> int:
         except OverflowError as exc:
             raise ValueError(f"invalid --mem value {args.mem!r}") from exc
         cpu.run(directory, args.limit, name, command, threads=args.threads, est_runtime=est_runtime,
-                mem_request=mem_request)
+                mem_request=mem_request, mps=args.mps)
         return 0
 
     snapshot = cpu.status(directory)

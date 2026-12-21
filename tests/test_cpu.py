@@ -116,12 +116,12 @@ def _wait_for_snapshot(directory, predicate):
     pytest.fail(f"queue did not reach expected state: {cpu.status(directory)}")
 
 
-def _start(stack, directory, name, limit, gate):
+def _start(stack, directory, name, limit, gate, *flags):
     launcher = [sys.executable, "-c", "from pasar.cli import main; raise SystemExit(main())"]
     workload = [sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(int(sys.argv[1]))", "7"]
     process = subprocess.Popen(
         [*launcher, "cpu", "run", "--directory", str(directory), "--limit", str(limit),
-         "--name", name, "--", *workload], stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+         "--name", name, *flags, "--", *workload], stdin=subprocess.PIPE, stderr=subprocess.PIPE,
     )
 
     def cleanup():
@@ -155,6 +155,18 @@ def test_cli_admits_in_fifo_order_among_eligible_tickets(tmp_path):
         four.communicate(timeout=5)
         assert [job.returncode for job in (one, two, three, four)] == [7, 7, 7, 7]
     assert cpu.status(tmp_path)["holders"] == cpu.status(tmp_path)["waiters"] == []
+
+
+def test_mps_jobs_run_one_at_a_time_while_other_jobs_pass(tmp_path):
+    with ExitStack() as procs:
+        first = _start(procs, tmp_path, "first", 3, lambda s: _labels(s, "holders") == ["first"], "--mps")
+        second = _start(procs, tmp_path, "second", 3, lambda s: _labels(s, "waiters") == ["second"], "--mps")
+        _start(procs, tmp_path, "plain", 3, lambda s: _labels(s, "holders") == ["first", "plain"])
+        assert _labels(cpu.status(tmp_path), "waiters") == ["second"]
+        first.communicate(timeout=5)
+        _wait_for_snapshot(tmp_path, lambda s: sorted(_labels(s, "holders")) == ["plain", "second"])
+        second.communicate(timeout=5)
+        assert second.returncode == 7
 
 
 def test_cli_skips_project_at_cap_until_its_lease_ends(tmp_path):

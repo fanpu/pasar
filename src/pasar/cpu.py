@@ -379,6 +379,8 @@ def project_blocker(ticket: dict, occupied: Counter[str]) -> str | None:
     limit = ticket.get("max_project_local_parallel")
     root = ticket.get("root")
     if type(limit) is int and limit > 0 and isinstance(root, str) and occupied[root] >= limit:
+        if ticket.get("mps"):
+            return "Mac GPU in use"
         return f"project limit, {occupied[root]}/{limit} running"
     return None
 
@@ -458,9 +460,11 @@ def _setting(value: int | None, ceiling: int | None, flag: str) -> int:
 
 def run(
     directory: Path, limit: int | None, name: str, command: list[str], *, threads: int | None = None,
-    est_runtime: int | None = None, mem_request: int | None = None,
+    est_runtime: int | None = None, mem_request: int | None = None, mps: bool = False,
 ) -> None:
-    """Wait for a CPU lease and replace this process with the foreground command."""
+    """Wait for a CPU lease and replace this process with the foreground command.
+
+    ``mps`` jobs run one at a time, through a project limit of one on a root they share."""
     capacity = read_capacity(directory)
     limit = _setting(limit, capacity.max_jobs if capacity else None, "--limit")
     expected = _setting(threads, capacity.threads_per_job if capacity else None, "--threads")
@@ -471,7 +475,12 @@ def run(
         label["mem_request"] = mem_request
     if est_runtime is not None:
         label["est_runtime"] = est_runtime
-    ticket = _Ticket(directory, limit, {**label, "root": str(directory.resolve())})
+    root = str(directory.resolve())
+    if mps:
+        root += "/mps"
+        # Coresearch applies project limits only to tickets whose client is not "pasar".
+        label.update(client="pasar-mps", mps=True, root=root, max_project_local_parallel=1)
+    ticket = _Ticket(directory, limit, {**label, "root": root})
     slot = None
 
     try:

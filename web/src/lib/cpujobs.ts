@@ -45,6 +45,7 @@ function project(snap: CpuSnapshot, now: number): Map<number, { slot: number; st
     // when enough RAM will be released, even if the job has another blocker.
     if (snap.maintenance != null) continue; // nothing starts, so there is no time to project
     if (snap.memory_bytes != null && r.blocked?.startsWith("RAM")) continue;
+    if (r.blocked === "Mac GPU in use") continue;
     const request = r.mem_request ?? snap.memory_bytes;
     if (availableRam != null && request != null && request > availableRam) continue;
     if (r.limit !== null && r.limit <= held) continue;

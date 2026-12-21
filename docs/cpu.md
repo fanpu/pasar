@@ -121,6 +121,19 @@ counts the full budget as reserved. Upgrade all launchers before enabling the bu
 because an older launcher can ignore reservations. Pools without a budget still
 accept jobs without estimates.
 
+## Sharing a Mac's GPU
+
+Pasar has no GPU pool on macOS, so a PyTorch MPS or MLX job runs in a CPU slot. Add `--mps` to
+`pasar cpu run` or `pasar submit --cpu` and Pasar runs those jobs one at a time:
+
+```sh
+pasar submit --cpu --mps --mem 2G --time 3h --note "train the U-Net" -- python train.py
+```
+
+A waiting `--mps` job shows "Mac GPU in use" on the dashboard. Jobs without `--mps` can pass it
+and start. From another machine, name the Mac with `--on`; `--on any` is refused. Pasar does not
+detect GPU use, so a GPU job started without `--mps` is not counted.
+
 ## What is enforced
 
 - The number of leases is enforced by `flock` on the slot files. A command started through the

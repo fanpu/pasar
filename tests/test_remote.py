@@ -125,7 +125,7 @@ def budget():
 
 def test_cpu_job_runs_on_the_peer_and_cancel_frees_its_slot(mini, repo, capsys, budget):
     code, out = pasar(mini, capsys, "submit", "--note", "t", "--cpu", "--on", "cpubox", "--time", "1m",
-                      "--mem", "1.5G", "--name", "sleeper", "--json", "--", "python3", "-c",
+                      "--mem", "1.5G", "--mps", "--name", "sleeper", "--json", "--", "python3", "-c",
                       "print('started', flush=True); import time; time.sleep(60)")
     assert code == 0, out
     result = json.loads(out)
@@ -140,6 +140,7 @@ def test_cpu_job_runs_on_the_peer_and_cancel_frees_its_slot(mini, repo, capsys, 
     (job,) = [j for j in listed["jobs"] if j["id"] == job_id]
     assert job["name"] == "sleeper" and job["origin"] == "mini" and job["logs"]
     assert job["state"] == "running"
+    assert cpu.status(cpu.default_directory())["holders"][0]["mps"] is True
     assert listed["memory_bytes"] == 2 * GiB
     assert listed["memory_reserved"] == job["mem_request"] == 1536 * 1024**2
 

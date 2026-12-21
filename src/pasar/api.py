@@ -110,6 +110,7 @@ class RemoteJobBody(BaseModel):
     argv: list[str] = Field(min_length=1)
     time: str | int
     cpu: bool = False
+    mps: bool = False
     origin: str = ""
     rel_cwd: str = "."
     name: str = ""
@@ -133,6 +134,7 @@ class CpuJobBody(BaseModel):
     cwd: str
     name: str = ""
     mem: str | StrictInt | None = None
+    mps: bool = False
 
     _bounded_mixed = field_validator("time", "mem")(_bounded)
     _absolute_cwd = field_validator("cwd")(_absolute)
@@ -732,7 +734,8 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         return jobs
 
     def _start_cpu(*, ref: str, run_dir: Path, cwd: Path, argv: list[str], time_, name: str,
-                   mem: str | int | None, origin: str, workdir: Path | None) -> dict:
+                   mem: str | int | None, mps: bool, origin: str,
+                   workdir: Path | None) -> dict:
         try:
             seconds = parse_duration(time_)
             mem_request = None if mem is None else parse_size(mem)
@@ -742,7 +745,7 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
         name = name or Path(argv[0]).name or "job"
         proc = remote.spawn_cpu(ref=ref, run_dir=run_dir, cwd=cwd, argv=argv, name=name,
                                 time_=f"{seconds}s", queue_dir=recorder.directory,
-                                mem_request=mem_request)
+                                mem_request=mem_request, mps=mps)
         record = {"ref": ref, "kind": "cpu", "origin": origin, "pid": proc.pid,
                   "workdir": str(workdir) if workdir else None,
                   "log": str(run_dir / remote.LOG_NAME), "cpu_id": None,
@@ -766,8 +769,8 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
             raise HTTPException(422, f"working directory does not exist: {body.cwd}")
         ref = remote.new_ref()
         return _start_cpu(ref=ref, run_dir=remote.default_directory() / ref, cwd=Path(body.cwd),
-                          argv=body.argv, time_=body.time, name=body.name, mem=body.mem, origin="",
-                          workdir=None)
+                          argv=body.argv, time_=body.time, name=body.name, mem=body.mem, mps=body.mps,
+                          origin="", workdir=None)
 
     @app.post("/api/remote/jobs", status_code=201)
     async def remote_submit(request: Request):
@@ -816,7 +819,8 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
             if body.cpu:
                 return await asyncio.to_thread(
                     _start_cpu, ref=ref, run_dir=workdir, cwd=cwd, argv=body.argv,
-                    time_=body.time, name=body.name, mem=body.mem, origin=body.origin, workdir=workdir)
+                    time_=body.time, name=body.name, mem=body.mem, mps=body.mps, origin=body.origin,
+                    workdir=workdir)
             submitter = f"{body.submitter}@{body.origin}" if body.origin else body.submitter
             command = body.argv[0] if len(body.argv) == 1 else shlex.join(body.argv)
             job = await submit_gpu(SubmitBody(

@@ -41,6 +41,9 @@ Estimate peak RAM for the command and its children with `--mem` (for example, `2
 Pools with a RAM budget require this estimate for all new CPU jobs. A job waits until
 its request fits alongside running jobs. The reservation does not cap actual usage.
 
+On a Mac, add `--mps` to every job that uses the GPU (PyTorch MPS, MLX), with `pasar cpu run` or
+`pasar submit --cpu`. Pasar then runs those jobs one at a time, while other CPU jobs carry on.
+
 `pasar submit --cpu --mem 2G --time 20m --note "rebuild the eval report" -- python build.py` runs the same kind of job in the background
 through pasard, in the current directory, and prints its id with the machine name (`mini·c3`). Its output is at
 `GET /api/cpu/jobs/{id}/logs`.
