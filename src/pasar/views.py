@@ -69,6 +69,8 @@ def spark_view(store, job_ids: list[int]) -> dict[int, dict]:
 
 def schedule_projection(daemon, now: float) -> dict[int, list[tuple[float, float]]]:
     queued, running = daemon.snapshot()
+    if daemon.maintenance() is not None:
+        queued = []  # nothing starts until someone ends maintenance, so there is no time to show
     remaining = {q.job_id: q.duration for q in queued}
     remaining |= {r.job_id: r.end - now for r in running}
     queue_times = {q.job_id: q.queue_time for q in queued}
@@ -250,6 +252,8 @@ def job_view(daemon, job: Job, now: float, projection: dict, pace=_UNKNOWN) -> d
         "reason": job.reason,
         "summary": job.summary,
         "stop_requested": job.stop_requested,
+        "held": (job.state == State.QUEUED and job.spec.target == LOCAL
+                 and daemon.maintenance() is not None),
         "bid": job.bid,
         "command": job.spec.command,
         "cwd": job.spec.cwd,
@@ -298,6 +302,7 @@ def status_view(daemon, now: float, projection: dict) -> dict:
         "now": now,
         "version": daemon.version,
         "local_gpu": daemon.executor is not None,
+        "maintenance": daemon.maintenance(),
         "mem_total": daemon.sample.mem_total,
         "mem_available": daemon.sample.mem_available,
         "psi_some_avg10": daemon.sample.psi_some_avg10,

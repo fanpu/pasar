@@ -347,3 +347,13 @@ def test_only_preexisting_tickets_may_omit_ram(tmp_path):
         assert cpu.status(tmp_path)["memory_reserved"] == 2 << 30
         assert cpu.try_acquire(tmp_path, 2, {"mem_request": 1}, waiter_path=None,
                                first_eligible=lambda held: None) is None
+
+
+def test_maintenance_holds_new_jobs_until_it_ends(tmp_path):
+    running = _try(tmp_path, 2)
+    cpu.set_maintenance(tmp_path, True)
+    assert _try(tmp_path, 2) is None
+    assert len(cpu.status(tmp_path)["holders"]) == 1
+    running.release()
+    cpu.set_maintenance(tmp_path, False)
+    _try(tmp_path, 2).release()

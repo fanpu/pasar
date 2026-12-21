@@ -1,5 +1,6 @@
 import os
 
+from pasar import cpu
 from pasar.executor.base import UnitState
 from pasar.models import EndKind, State
 from pasar.units import GiB
@@ -257,3 +258,25 @@ def test_housekeeping_prunes_usage_history_of_old_finished_jobs(daemon, executor
     daemon.housekeep()
     assert 1 not in daemon.usage_history
     assert daemon.job_dir(1).exists()  # files aren't touched by this, only the in-memory history
+
+
+def test_maintenance_lets_running_jobs_finish_and_holds_the_rest(daemon, executor, clock, make_spec):
+    directory = cpu.default_directory()
+    daemon.submit(make_spec(mem_request=60 * GiB, retries=1))
+    daemon.tick()
+    cpu.set_maintenance(directory, True)
+    daemon.submit(make_spec(mem_request=1 * GiB))  # would fit beside it
+    daemon.submit(make_spec(bid=5000, preempt=True))  # would stop it
+    daemon.tick()
+    assert daemon.job(1).state == State.RUNNING and executor.stopped == []
+    assert daemon.decision.blocked == [3, 2]
+    projection = schedule_projection(daemon, clock())
+    assert job_view(daemon, daemon.job(2), clock(), projection)["held"]
+    assert 2 not in projection
+    executor.exit("pasar-job-1-1", code=1)
+    daemon.tick()
+    daemon.tick()  # neither the automatic retry nor the freed memory starts anything
+    assert [daemon.job(i).state for i in (1, 2, 3)] == [State.QUEUED] * 3
+    cpu.set_maintenance(directory, False)
+    daemon.tick()
+    assert daemon.job(3).state == State.RUNNING and daemon.job(2).state == State.QUEUED

@@ -20,6 +20,7 @@ MAX_SLOTS = 64
 WAITER_IDLE_S = 15
 POLL_INTERVAL_S = 0.25
 DEFAULT_BID = 1000
+_MAINTENANCE = "maintenance"  # while this file exists, nothing new starts on this host
 _BIDS = "bids.json"  # live bid changes, {ticket token: bid}; they win over a label's `bid`
 THREAD_VARIABLES = (
     "OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
@@ -42,6 +43,25 @@ def validate_limit(limit: int) -> int:
 def default_directory() -> Path:
     state_home = os.environ.get("XDG_STATE_HOME")
     return (Path(state_home) if state_home else Path.home() / ".local/state") / "pasar/cpu"
+
+
+def maintenance_since(directory: Path) -> float | None:
+    """When this host went into maintenance, or None. A file, so it survives a reboot and is seen
+    by `pasar cpu run` clients, which never talk to pasard."""
+    try:
+        return (directory / _MAINTENANCE).stat().st_mtime
+    except FileNotFoundError:
+        return None
+
+
+def set_maintenance(directory: Path, on: bool) -> float | None:
+    with allocation_lock(directory):
+        path = directory / _MAINTENANCE
+        if not on:
+            path.unlink(missing_ok=True)
+        elif not path.exists():
+            path.touch()
+    return maintenance_since(directory)
 
 
 @dataclass(frozen=True)
@@ -202,6 +222,8 @@ def try_acquire(
     with allocation_lock(directory):
         if renew is not None:
             renew()
+        if maintenance_since(directory) is not None:
+            return None
         capacity = read_capacity(directory)
         if capacity is not None:
             limit = min(limit, capacity.max_jobs)

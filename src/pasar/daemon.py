@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from pasar import gitinfo, modal_accounts
+from pasar import cpu, gitinfo, modal_accounts
 from pasar.cloud.base import AccountUnusable, Credit, GpuRow, parse_gpu, price_list
 from pasar.cloud.bundle import Bundle, BundleError, EnvSpec, build_bundle, check_platform
 from pasar.cloud.cost import Ledger, estimate, hourly_rate
@@ -30,7 +30,7 @@ from pasar.executor.base import CloudLaunchInfo, Executor, LaunchError, LaunchRe
 from pasar.memory import pool_size, reservation
 from pasar.models import TERMINAL, Attempt, EndKind, Job, JobSpec, State, default_name
 from pasar.projection import MIN_REMAINING
-from pasar.scheduler import Decision, Queued, Running, decide
+from pasar.scheduler import Decision, Queued, Running, decide, order_queue
 from pasar.units import fmt_duration, fmt_gib
 from pasar.watchdog import MachineSample, Watchdog
 
@@ -2470,11 +2470,19 @@ class Daemon:
                                    stopping=stopping, end=end, preempt=j.spec.preempt))
         return queued, running
 
+    def maintenance(self) -> float | None:
+        """When maintenance was turned on, or None: running jobs finish and no local job starts.
+        Cloud jobs are not held, since they don't run on this machine."""
+        return cpu.maintenance_since(cpu.default_directory())
+
     def free(self, running: list[Running]) -> int:
         return self.pool - self.external - sum(r.charge for r in running)
 
     def _schedule(self, now: float) -> None:
         queued, running = self.snapshot()
+        if self.maintenance() is not None:
+            self.decision = Decision(blocked=[q.job_id for q in order_queue(queued)])
+            return
         self.decision = decide(queued, running, self.free(running), now)
         for job_id in self.decision.preempt:
             self.store.update_job(job_id, state=State.STOPPING, stop_requested="preempt")
