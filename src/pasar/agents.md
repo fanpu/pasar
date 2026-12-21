@@ -202,6 +202,7 @@ shown here.
     pasar wait <id> [--timeout SECONDS]  # block until the job finishes; see exit codes below
     pasar cancel <id>                    # stop it and don't requeue it
     pasar bid <id> <new-bid> [--preempt] # change priority; --preempt may stop lower-bid jobs
+    pasar maintenance [on|off]           # is this machine being drained for a shutdown? A person's call
     pasar restart <id> [--mem/--bid/--time/--retries/--whole-gpu/--preempt]  # requeue a finished job
 
 `pasar ls` and `pasar show <id>` without `--json` print human-readable text:

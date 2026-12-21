@@ -135,3 +135,17 @@ yourself, so the attempt after a pause or a reclaim can find them.
 Working from a checkout instead? Install the local copy in editable mode:
 
     uv pip install -e packages/pasar-job
+
+## Shutting a machine down
+
+A job that is running when its machine shuts down is lost. To drain the machine first, press
+**Maintenance…** beside it on the dashboard, or run this on it:
+
+    pasar maintenance on      # running jobs finish, nothing new starts
+    pasar maintenance         # what it is still waiting for, or that it is safe to shut down
+    pasar maintenance off     # start the queue again
+
+New jobs can still be submitted and wait with the rest. The GPU queue and maintenance itself both
+survive a reboot, so nothing starts until someone ends it. CPU jobs are held too, but one still
+waiting for a slot is a live process and does not survive the shutdown. Cloud jobs carry on, since
+they don't run on the machine.

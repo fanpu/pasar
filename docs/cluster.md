@@ -106,7 +106,8 @@ can start the job now: for a GPU job, one with at least the `--mem` request free
 pool when `--mem` is not given) and no local GPU job queued; for a CPU job, one with a free slot
 and nobody waiting. Otherwise it takes the machine with the fewest jobs queued. Ties go to this
 machine. It prints its choice and the reason in one line, for example
-`--on any: spark, where it can start now (40.0 GiB GPU memory free)`.
+`--on any: spark, where it can start now (40.0 GiB GPU memory free)`. A machine in
+[maintenance](jobs.md#shutting-a-machine-down) is chosen only when there is no other.
 
 ## CPU jobs in the cluster
 
