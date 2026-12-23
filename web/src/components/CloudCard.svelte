@@ -250,7 +250,7 @@
                 aria-valuenow={b.spent + b.held}>
                 <i style="width: {pct(b.spent, b.amount)}%"></i><i class="held" style="width: {Math.min(pct(b.held, b.amount), 100 - pct(b.spent, b.amount))}%"></i>
               </div>
-              <div class="cap">{money(b.spent)} spent · {money(b.held)} held by running jobs</div>
+              <div class="cap">{money(b.spent)} spent · {money(b.held)} held for approved jobs</div>
             </div>
             <div class="racts">
               {#if b.active}
@@ -292,7 +292,7 @@
                 {#if c.job_cap === null}{money(c.job_spent)} spent · no job cap{:else}{money(c.job_spent)} of {money(c.job_cap)} job cap spent{/if}
               </div>
               {#if why}<div class="reason">{why}</div>{/if}
-              {#if c.budget_refusal}<div class="reason">not paid by its budget: {c.budget_refusal}</div>{/if}
+              {#if c.budget_refusal && job.reason !== "budget_ended"}<div class="reason">{c.budget_refusal}</div>{/if}
             </div>
             <div class="racts">
               <button class="btn primary small" type="button" aria-label="Approve… #{job.id} {job.name}"

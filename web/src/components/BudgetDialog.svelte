@@ -55,7 +55,7 @@
 
 <Modal title="New budget" onclose={leave}>
   <form onsubmit={create}>
-    <p class="mnote">Jobs submitted with this budget launch without asking you, until the money could run out.</p>
+    <p class="mnote">Jobs submitted with this budget launch without asking you, as long as the most they could cost still fits.</p>
     <label>Name <input type="text" bind:value={name} maxlength="40" autocapitalize="none" autocomplete="off" placeholder="optimizer-sweep" /></label>
     <label>Dollars <input type="number" bind:value={amount} min="0.01" step="0.01" inputmode="decimal" placeholder="50" /></label>
     <fieldset>
