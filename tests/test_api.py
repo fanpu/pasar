@@ -181,6 +181,7 @@ def test_status_gpu_and_stream(client, daemon, tmp_path):
         line = next(ln for ln in r.iter_lines() if ln.startswith("data: "))
     msg = json.loads(line[len("data: "):])
     assert msg["status"]["pool"] == 105 * GiB and msg["jobs"][0]["id"] == 1
+    assert r.headers["content-encoding"] == "gzip"
 
 
 def test_disallowed_host_header_is_rejected(daemon):

@@ -50,10 +50,10 @@ export function via(machine: string | null | undefined): [] | [string] {
   return machine ? [machine] : [];
 }
 
-/** Every machine in the cluster; null from a pasard without one (404). */
+/** Every machine in the cluster, with only the peers' state filled in; null from a pasard without one (404). */
 export async function getCluster(signal: AbortSignal): Promise<ClusterSnapshot | null> {
   try {
-    return await request<ClusterSnapshot>("GET", "/api/cluster", undefined, signal);
+    return await request<ClusterSnapshot>("GET", "/api/cluster?peers_only=true", undefined, signal);
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return null;
     throw e;

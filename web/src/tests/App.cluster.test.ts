@@ -99,7 +99,7 @@ describe("App in a cluster", () => {
     const fetchMock = serve({});
     render(App);
     FakeEventSource.last!.emit({ status: status(), jobs: [job({ id: 12, name: "alone", state: "running", start_time: 900 })] });
-    await waitFor(() => expect(fetchMock.mock.calls.map(([u]) => u)).toContain("/api/cluster"));
+    await waitFor(() => expect(fetchMock.mock.calls.map(([u]) => u)).toContain("/api/cluster?peers_only=true"));
     await waitFor(() => expect(rows()).toHaveLength(1));
     expect(document.querySelector(".mtag")).toBeNull();
     expect(document.querySelector(".machine")).toBeNull();

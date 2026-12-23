@@ -21,6 +21,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from pydantic import BaseModel, Field, StrictInt, field_validator
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from pasar import __version__, cpu, modal_accounts, remote
@@ -257,6 +258,11 @@ def _new_app(cfg: Config, allowed_hosts: list[str] | None) -> FastAPI:
     hosts = _default_allowed_hosts(cfg)
     if allowed_hosts:
         hosts = [*hosts, *allowed_hosts]
+    # The dashboard rereads its state every few seconds, often from a phone. Starlette skips event
+    # streams by default, but each `/api/stream` message is a whole snapshot.
+    app.add_middleware(GZipMiddleware, compresslevel=5, exclude_content_types=(
+        *(t for t in DEFAULT_EXCLUDED_CONTENT_TYPES if t != "text/event-stream"),
+        "application/x-tar"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 
     @app.middleware("http")
@@ -974,9 +980,12 @@ def _add_dashboard_routes(app: FastAPI, cfg: Config, webui_dir: Path | None, *, 
             return None
 
     @app.get("/api/cluster")
-    async def cluster_view():
+    async def cluster_view(peers_only: bool = False):
         """This machine's state, read now, and each peer's last read. Never asks a peer for its
-        own /api/cluster, so reads do not recurse."""
+        own /api/cluster, so reads do not recurse. `peers_only` leaves this machine's state null,
+        for the dashboard, which reads it from the stream and polls."""
+        if peers_only:
+            return cluster.view({"snapshot": None, "cpu": None, "modal": None})
         return cluster.view({"snapshot": snapshot() if snapshot else None,
                              "cpu": await _or_none(cpu_status),
                              "modal": await _or_none(modal_queue)})
