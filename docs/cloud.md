@@ -48,7 +48,8 @@ it comes up below.
 Cloud GPUs cost money, so the guardrails come before anything else. The risk they address is an
 agent (or a person) starting paid runs nobody meant to pay for: one too many, a sweep ten times
 bigger than intended, or the same failing run over and over. The rule behind all of them: **no paid
-attempt starts without a person approving that attempt, at its estimated cost.**
+attempt starts without a person approving that attempt, at its estimated cost, or approving in
+advance a budget that covers it** (see [Agent budgets](#agent-budgets)).
 
 pasar can't be a hard security boundary: agents run as the same user and can reach everything pasar
 can. So the true ceiling lives at the provider (item 1), and pasar makes spending by accident hard.
@@ -422,6 +423,28 @@ attempt from the same bundle snapshot, with `PASAR_RESUMING=1` and the same pers
 resumes *from its last checkpoint* if it wrote one there (see
 [Data, checkpoints and outputs](#data-checkpoints-and-outputs)). This is the only way a cloud job
 gets a second attempt, and it needs a person's approval and the budget gate like the first.
+
+### Agent budgets
+
+A person can create a budget on the Cloud card: a name, an amount, the targets it may draw from, and
+an end date. A job submitted with `--budget NAME` is then approved by the daemon instead of by a tap,
+at every attempt, as long as the budget covers it (`pasar.budgets`, `Daemon._run_budgets`).
+
+- **It adds a ceiling and removes none.** The job cap, the target's budgets, `max_running`, the
+  storage limit and the price-rise guard apply as before.
+- **An attempt is approved only if its worst case fits:** its ceiling plus its grace period, on top of
+  what the budget's jobs have spent and what its running and queued ones may still bill. Spend is
+  pasar's own figure (approved rate × run time), as everywhere else in the ledger.
+- **What doesn't fit waits** in `awaiting`, for room or for a person. A person's approval still counts
+  against the budget, and can take it past its amount.
+- **A job never leaves the budget's targets,** even when its group would move it to another account.
+- **Stopping or expiry** sends approved jobs that have not launched back to `awaiting`. Running ones
+  carry on to the time already approved.
+- **Creating one takes a passcode,** chosen with the first budget on that machine and stored as a salted
+  scrypt hash. Like the approval rule, it is a guardrail: an agent running as the same user could edit
+  the database.
+
+Budgets belong to one pasard. In a cluster, each machine has its own, for its own targets.
 
 ### Run-time limits
 

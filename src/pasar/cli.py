@@ -248,6 +248,9 @@ def print_job(job: dict) -> None:
         if cloud.get("job_cap") is not None:
             spent = f"{_money(cloud['job_spent'])} of its {_money(cloud['job_cap'])} job cap"
             fields.append(("spent", spent))
+        if cloud.get("budget"):
+            why = f" (not paying: {cloud['budget_refusal']})" if cloud.get("budget_refusal") else ""
+            fields.append(("budget", cloud["budget"] + why))
         if cloud.get("needs_more_time"):
             pace = (f"projected to run {fmt_duration(cloud['needs_more_time'])} past its "
                     "approved time; extend it in the web UI to keep it running "
@@ -322,6 +325,18 @@ def print_cloud(body: dict) -> None:
             gwidths = [max(len(r[i]) for r in grows) for i in range(len(grows[0]))]
             for r in grows:
                 print("  " + "  ".join(c.ljust(w) for c, w in zip(r, gwidths)).rstrip())
+    budgets = body.get("budgets") or []
+    if budgets:
+        print("\nagent budgets (pasar submit --budget NAME):")
+        rows = [("NAME", "LEFT", "SPENT", "HELD", "AMOUNT", "ENDS", "ACCOUNTS")]
+        for b in budgets:
+            ends = ("ended" if not b["active"] else "never" if b["expires"] is None
+                    else time.strftime("%Y-%m-%d %H:%M", time.localtime(b["expires"])))
+            rows.append((b["name"], _money(b["left"]), _money(b["spent"]), _money(b["held"]),
+                         _money(b["amount"]), ends, ", ".join(b["targets"])))
+        widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+        for r in rows:
+            print("  " + "  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
     awaiting = body["awaiting"]
     print()
     if awaiting:
@@ -456,6 +471,10 @@ def build_parser() -> Parser:
                         "estimate already exceeds it, and otherwise pauses the job once it has "
                         "spent that much — which is sooner than --time x the target's timeout "
                         "factor, so a cap buys fewer hours as well as fewer dollars")
+    s.add_argument("--budget", metavar="NAME",
+                   help="cloud only: pay from this budget a person created on the web UI, so the "
+                        "job launches without a separate approval while the budget covers it. "
+                        "Without --on it uses the budget's account, if it has just one")
     s.add_argument("command", nargs=argparse.REMAINDER, help="-- command to run")
 
     ls = add("ls", "list jobs")
@@ -536,6 +555,8 @@ def run(args, client: httpx.Client) -> int:
             raise ApiError("--mps needs --cpu: a Mac GPU job runs in a CPU slot")
         if args.mps and args.target == "any":
             raise ApiError("--mps needs a named Mac, not --on any")
+        if args.budget and args.cpu:
+            raise ApiError("--budget pays for cloud jobs; a CPU job costs nothing")
         cwd = os.path.abspath(args.cwd or os.getcwd())
         machine = None
         if args.target != "local":
@@ -547,6 +568,8 @@ def run(args, client: httpx.Client) -> int:
                 machine = args.target
             elif args.cpu:
                 raise ApiError(f"no machine named {args.target!r} in this cluster")
+            if machine is not None and args.budget:
+                raise ApiError("--budget pays for cloud jobs: name one of its accounts with --on")
             if machine is not None and machine != cluster["self"]:
                 return submit_remote(client, args, machine, cluster["self"], command, cwd, out)
         if args.cpu:
@@ -567,7 +590,7 @@ def run(args, client: httpx.Client) -> int:
             "env": None if args.no_env else dict(os.environ),
             "target": "local" if machine else args.target, "gpu": args.gpu,
             "env_keys": args.env_keys,
-            "data": args.data, "max_cost": args.max_cost,
+            "data": args.data, "max_cost": args.max_cost, "budget": args.budget,
         }
         job = call(client, "POST", "/api/jobs", json=body)
         if out:
@@ -582,8 +605,14 @@ def run(args, client: httpx.Client) -> int:
             if c.get("full_seconds") and (c.get("approved_seconds") or 0) < c["full_seconds"]:
                 print(f"  it will be paused after {fmt_duration(c['approved_seconds'])}"
                       f" instead of {fmt_duration(c['full_seconds'])}, to stay under that cap")
-            print("  a person has to approve it before it launches: Approve… on the web UI's "
-                  "Cloud card")
+            if c.get("budget") and job["state"] != "awaiting":
+                print(f"  approved from budget {c['budget']}; it launches when {c['target']} has "
+                      "room")
+            else:
+                if c.get("budget_refusal"):
+                    print(f"  not paid from budget {c['budget']} yet: {c['budget_refusal']}")
+                print("  a person has to approve it before it launches: Approve… on the web UI's "
+                      "Cloud card")
         else:
             print(f"submitted #{job['id']} {job['name']} ({_state(job)})")
     elif args.cmd == "ls":

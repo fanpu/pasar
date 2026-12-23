@@ -1,11 +1,12 @@
 <script lang="ts">
   import * as api from "../lib/api";
-  import { consoleName, gpuLabel, money, persistLine, phaseLook, whyBack } from "../lib/cloud";
+  import { consoleName, gpuLabel, money, persistLine, phaseLook, shortDate, whyBack } from "../lib/cloud";
   import { jobColor } from "../lib/colors";
   import { recentFinish } from "../lib/jobfilter";
   import { dur } from "../lib/format";
-  import type { CloudBlock, CloudTarget, JobView } from "../lib/types";
+  import type { AgentBudget, CloudBlock, CloudTarget, JobView } from "../lib/types";
   import ApproveDialog from "./ApproveDialog.svelte";
+  import BudgetDialog from "./BudgetDialog.svelte";
   import JobChip from "./JobChip.svelte";
   import JobSprite from "./JobSprite.svelte";
   import Modal from "./Modal.svelte";
@@ -128,6 +129,33 @@
       ? `#${approving.id} isn't running any more.`
       : `#${approving.id} isn't waiting for approval any more: it was approved, rejected or expired elsewhere.`;
   });
+  let creating = $state(false);
+  let stopping = $state<AgentBudget | null>(null);
+  let stopBusy = $state(false);
+  let stopError = $state<string | null>(null);
+
+  function budgetLine(b: AgentBudget): string {
+    const jobs = `${b.jobs} ${b.jobs === 1 ? "job" : "jobs"}`;
+    if (b.stopped !== null) return `stopped · ${jobs}`;
+    if (!b.active) return `ended ${shortDate(b.expires!)} · ${jobs}`;
+    return `${jobs} · ${b.expires === null ? "no end date" : `ends in ${dur(Math.max(0, b.expires - now))}`}`;
+  }
+
+  async function confirmStop(): Promise<void> {
+    if (stopping === null || stopBusy) return;
+    stopBusy = true;
+    stopError = null;
+    try {
+      await api.stopBudget(stopping.id, ...api.via(peer ? machine : null));
+      onnotice(`Budget ${stopping.name} stopped`);
+      stopping = null;
+    } catch (e) {
+      stopError = e instanceof Error ? e.message : String(e);
+    } finally {
+      stopBusy = false;
+    }
+  }
+
   let rejecting = $state<JobView | null>(null);
   let rejectBusy = $state(false);
   let rejectError = $state<string | null>(null);
@@ -204,6 +232,37 @@
       </div>
     </div>
 
+    {#if cloud.budgets}
+      <div class="csect" data-section="budgets">
+        <div class="stitle">Agent budgets
+          <button class="btn small new" type="button" onclick={() => (creating = true)}>New budget…</button>
+        </div>
+        {#each cloud.budgets as b (b.id)}
+          <div class="crow" class:over={!b.active}>
+            <div class="who">
+              <span class="jname">{b.name}</span>
+              <div class="jsub">{budgetLine(b)}</div>
+            </div>
+            <div class="specs"><span class="faint">{b.targets.join(", ")}</span></div>
+            <div class="money bmoney">
+              <div class="est">{money(b.left)} left of {money(b.amount)}</div>
+              <div class="bar" role="meter" aria-label="{b.name} used" aria-valuemin="0" aria-valuemax={b.amount}
+                aria-valuenow={b.spent + b.held}>
+                <i style="width: {pct(b.spent, b.amount)}%"></i><i class="held" style="width: {Math.min(pct(b.held, b.amount), 100 - pct(b.spent, b.amount))}%"></i>
+              </div>
+              <div class="cap">{money(b.spent)} spent · {money(b.held)} held by running jobs</div>
+            </div>
+            <div class="racts">
+              {#if b.active}
+                <button class="btn quiet small" type="button" aria-label="Stop budget {b.name}"
+                  onclick={() => { stopError = null; stopping = b; }}>Stop</button>
+              {/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
     {#if cloud.awaiting.length > 0}
       <div class="csect" data-section="awaiting">
         <div class="stitle">Awaiting your OK <span class="count">{cloud.awaiting.length}</span></div>
@@ -233,6 +292,7 @@
                 {#if c.job_cap === null}{money(c.job_spent)} spent · no job cap{:else}{money(c.job_spent)} of {money(c.job_cap)} job cap spent{/if}
               </div>
               {#if why}<div class="reason">{why}</div>{/if}
+              {#if c.budget_refusal}<div class="reason">not paid by its budget: {c.budget_refusal}</div>{/if}
             </div>
             <div class="racts">
               <button class="btn primary small" type="button" aria-label="Approve… #{job.id} {job.name}"
@@ -330,6 +390,22 @@
   />
 {/if}
 
+{#if creating}
+  <BudgetDialog targets={cloud.targets} passcodeSet={cloud.budget_passcode_set ?? false}
+    onclose={() => (creating = false)} ondone={onnotice} machine={peer ? machine : null} />
+{/if}
+
+{#if stopping}
+  <Modal title="Stop {stopping.name}?" onclose={() => { if (!stopBusy) stopping = null; }}>
+    <p class="rq">Nothing more launches from it. Jobs already running carry on to the time already approved; cancel them separately to end them now.</p>
+    {#if stopError}<p class="err" role="alert">{stopError}</p>{/if}
+    <div class="macts">
+      <button class="btn" type="button" disabled={stopBusy} onclick={() => (stopping = null)}>Keep it</button>
+      <button class="btn danger" type="button" disabled={stopBusy} onclick={confirmStop}>Stop budget</button>
+    </div>
+  </Modal>
+{/if}
+
 {#if rejecting}
   <Modal title="Reject #{rejecting.id}?" onclose={keepIt}>
     <p class="rq">Reject #{rejecting.id}? It won't run.</p>
@@ -375,6 +451,11 @@
   .money .est { color: var(--ink); font-weight: 800; }
   .money .cap { color: var(--ink-2); margin-top: 3px; }
   .money .reason { color: var(--stop); font-weight: 700; margin-top: 3px; }
+  .stitle .new { margin-left: auto; text-transform: none; letter-spacing: 0; }
+  .crow.over { opacity: .6; }
+  .bmoney .bar { display: flex; height: 8px; border-radius: 99px; background: #f4ecf0; overflow: hidden; margin-top: 4px; max-width: 320px; }
+  .bmoney .bar i { display: block; height: 100%; background: var(--accent); }
+  .bmoney .bar i.held { background: #ffd3df; }
   .racts { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
   .phase-wrap { min-width: 150px; flex: none; }
   .timebar { width: 160px; flex: none; }

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from pasar.budgets import PASSCODE_LOCK, PASSCODE_TRIES
 from pasar.cloud.base import AccountUnusable
 from pasar.cloud.cost import estimate, hourly_rate
 from pasar.cloud.executor import parse_unit
@@ -4348,3 +4349,130 @@ def test_no_job_launches_while_the_stored_size_cannot_be_read(limited, repo, clo
     clock.advance(CLOUD_STORED_TTL)
     daemon.tick()
     assert daemon.job(job).state == State.RUNNING
+
+
+# ---- agent budgets
+
+PASS = "hunter22"
+H100_HOUR = 5.278  # the fake H100 with its sandbox, dollars an hour
+
+
+def agent_budget(daemon, amount, targets=("fake",), expires_in=None, name="optim"):
+    return daemon.create_budget(name, amount, list(targets), expires_in, PASS)
+
+
+def state_of(daemon, job):
+    return daemon.job(job.id).state
+
+
+def shown_budget(daemon):
+    return cloud_status_view(daemon, daemon.clock(), {})["budgets"][0]
+
+
+def test_jobs_launch_until_the_budget_could_be_exceeded(make_cloud, repo, clock):
+    daemon, provider = make_cloud()
+    agent_budget(daemon, 20)
+    # Each could bill 1.5 h plus its two minutes to save: $8.09. Two fit in $20, three do not.
+    a, b, c = (daemon.submit(cloud_spec(repo), budget="Optim") for _ in range(3))
+    daemon.tick()
+    assert [state_of(daemon, j) for j in (a, b, c)] == [State.RUNNING, State.RUNNING, State.AWAITING]
+    assert "$3.8" in cloud_view(daemon, daemon.job(c.id))["budget_refusal"]
+    assert shown_budget(daemon)["held"] == pytest.approx(2 * H100_HOUR * (1.5 + 120 / 3600), abs=0.01)
+    # Finishing early frees what the first one held, and the third launches by itself.
+    clock.advance(600)
+    provider.finish(handle_of(daemon, a.id), 0)
+    daemon.tick()
+    assert state_of(daemon, a) == State.COMPLETED and state_of(daemon, c) == State.RUNNING
+    assert shown_budget(daemon)["spent"] == pytest.approx(H100_HOUR / 6, abs=0.01)
+
+
+def test_a_job_without_the_budget_still_waits_for_a_person(make_cloud, repo):
+    daemon, provider = make_cloud()
+    agent_budget(daemon, 50)
+    job = daemon.submit(cloud_spec(repo))
+    daemon.tick()
+    assert state_of(daemon, job) == State.AWAITING and not provider.boxes
+
+
+def test_a_paused_job_carries_on_from_the_budget_and_its_first_run_counts(make_cloud, repo, clock):
+    daemon, provider = make_cloud(timeout_factor=1.0, max_job_cost=20.0)
+    agent_budget(daemon, 12)
+    job = daemon.submit(cloud_spec(repo), budget="optim")
+    for attempt in (1, 2):
+        daemon.tick()
+        assert state_of(daemon, job) == State.RUNNING
+        assert daemon.store.current_attempt(job.id).n == attempt
+        clock.advance(3601)
+        daemon.tick()
+        provider.finish(handle_of(daemon, job.id), 143)
+        daemon.tick()
+    # Two hours are spent, and a third does not fit in $12.
+    assert state_of(daemon, job) == State.AWAITING and len(daemon.store.attempts(job.id)) == 2
+    assert shown_budget(daemon)["spent"] == pytest.approx(2 * H100_HOUR, abs=0.02)
+
+
+@pytest.mark.parametrize("how", ["stop", "expire"])
+def test_an_ended_budget_takes_back_what_has_not_launched(make_cloud, repo, clock, how):
+    daemon, _ = make_cloud(max_running=1)
+    b = agent_budget(daemon, 50, expires_in=600)
+    running, queued = (daemon.submit(cloud_spec(repo), budget="optim") for _ in range(2))
+    daemon.tick()
+    assert [state_of(daemon, j) for j in (running, queued)] == [State.RUNNING, State.QUEUED]
+    if how == "stop":
+        daemon.stop_budget(b["id"])
+    else:
+        clock.advance(601)
+        daemon.tick()
+    assert [state_of(daemon, j) for j in (running, queued)] == [State.RUNNING, State.AWAITING]
+    with pytest.raises(Conflict, match="budget optim"):
+        daemon.submit(cloud_spec(repo), budget="optim")
+    # A person can still say yes to it, and that yes is not taken back.
+    daemon.approve(queued.id)
+    daemon.tick()
+    assert state_of(daemon, queued) == State.QUEUED
+
+
+def test_only_the_accounts_it_covers_pay(grouped, repo):
+    agent_budget(grouped, 50, ["modal-b"])
+    assert grouped.submit(cloud_spec(repo, target="modal"), budget="optim").spec.target == "modal-b"
+    assert grouped.submit(cloud_spec(repo, target="local"), budget="optim").spec.target == "modal-b"
+    with pytest.raises(ValueError, match="does not cover modal-a"):
+        grouped.submit(cloud_spec(repo, target="modal-a"), budget="optim")
+
+
+def test_a_refusing_account_never_passes_the_job_to_one_outside_the_budget(grouped, repo):
+    b = grouped.executors["modal-b"].provider
+    agent_budget(grouped, 50, ["modal-b"])
+    job = grouped.submit(cloud_spec(repo, target="modal"), budget="optim")
+    b.refuse = "spend limit reached"
+    for _ in range(3):
+        grouped.tick()
+    assert grouped.job(job.id).spec.target == "modal-b"
+    assert not grouped.executors["modal-a"].provider.boxes
+
+
+def test_a_price_rise_is_paid_only_if_it_still_fits(make_cloud, repo, monkeypatch, clock):
+    daemon, provider = make_cloud(max_job_cost=30.0)
+    agent_budget(daemon, 10)
+    job = daemon.submit(cloud_spec(repo), budget="optim")
+    monkeypatch.setattr(provider, "rates", lambda: {"gpu_hour_cost_h100": 7.90,
+                                                    "cpu_hour_cost_sandbox": 0.14,
+                                                    "mem_gib_hour_cost_sandbox": 0.024})
+    clock.advance(60)
+    daemon.tick()
+    daemon.tick()
+    assert state_of(daemon, job) == State.AWAITING and not provider.boxes
+
+
+def test_only_the_passcode_first_chosen_creates_budgets(make_cloud, clock):
+    daemon, _ = make_cloud()
+    with pytest.raises(Conflict, match="at least 6"):
+        daemon.create_budget("a", 5, ["fake"], None, "123")
+    agent_budget(daemon, 5, name="a")
+    for _ in range(PASSCODE_TRIES):
+        with pytest.raises(Conflict, match="wrong passcode"):
+            daemon.create_budget("b", 5, ["fake"], None, "guess-1")
+    with pytest.raises(Conflict, match="too many"):
+        agent_budget(daemon, 5, name="b")
+    clock.advance(PASSCODE_LOCK)
+    assert agent_budget(daemon, 5, name="b")["name"] == "b"

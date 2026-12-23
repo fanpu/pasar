@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from pasar import cpu, gitinfo, modal_accounts
+from pasar.budgets import AgentBudgets, Passcode, grace_cost, normal_name
 from pasar.cloud.base import AccountUnusable, Credit, GpuRow, parse_gpu, price_list
 from pasar.cloud.bundle import Bundle, BundleError, EnvSpec, build_bundle, check_platform
 from pasar.cloud.cost import Ledger, estimate, hourly_rate
@@ -157,6 +158,8 @@ class Daemon:
         self.decision = Decision()
         self.cloud_decisions: dict[str, CloudDecision] = {}
         self.ledger = Ledger(store, clock)
+        self.budgets = AgentBudgets(store, clock)
+        self.passcode = Passcode(store, clock)
         self._rates: dict[str, tuple[float, dict]] = {}
         # Each target's own credit figure from its provider, as (read at, Credit or None for
         # unknown), and the targets being read right now, under `_credit_lock`: a read is a
@@ -947,9 +950,11 @@ class Daemon:
                       EnvSpec(files, meta["key"]), meta["size"])
 
     # ---- commands
-    def submit(self, spec: JobSpec) -> Job:
+    def submit(self, spec: JobSpec, budget: str | None = None) -> Job:
         if not Path(spec.cwd).is_dir():
             raise ValueError(f"working directory does not exist: {spec.cwd}")
+        if budget is not None:
+            return self._submit_from_budget(spec, budget)
         if spec.target != LOCAL:
             return self._submit_cloud(spec)
         if not self.pool:
@@ -968,11 +973,40 @@ class Daemon:
         self.changed()
         return self.job(job_id)
 
-    def _submit_cloud(self, spec: JobSpec) -> Job:
+    def _submit_from_budget(self, spec: JobSpec, name: str) -> Job:
+        """Submit a cloud job against an agent budget, on one of the accounts that budget may
+        draw from. It launches without a tap if the budget covers it, and otherwise waits for
+        room in the budget or for a person, like any other cloud job."""
+        budget = self.budgets.named(name)
+        if budget is None:
+            known = ", ".join(b["name"] for b in self.store.budgets() if self.budgets.active(b))
+            raise ValueError(f"no budget named {name!r} (active: {known or 'none'}); a person "
+                             "creates one on the web UI's Cloud card")
+        if not self.budgets.active(budget):
+            raise Conflict(f"budget {budget['name']} {self._ended(budget)}")
+        accounts = budget["targets"]
+        if spec.target == LOCAL:
+            if len(accounts) > 1:
+                raise ValueError(f"budget {budget['name']} covers several accounts; pick one with "
+                                 f"--on: {', '.join(accounts)}")
+            spec = replace(spec, target=accounts[0])
+        in_group = {t.name for t in self.cfg.groups().get(spec.target, [])}
+        if spec.target not in accounts and not in_group.intersection(accounts):
+            raise ValueError(f"budget {budget['name']} does not cover {spec.target}; it covers "
+                             f"{', '.join(accounts)}")
+        job = self._submit_cloud(spec, accounts)
+        self.store.add_budget_job(job.id, budget["id"])
+        self._pay_from_budget(job, budget)
+        return self.job(job.id)
+
+    def _submit_cloud(self, spec: JobSpec, accounts: list[str] | None = None) -> Job:
         """A cloud job is checked, priced and packaged before it exists, so a mistake costs
-        nothing, and lands awaiting a person's approval rather than in the queue."""
+        nothing, and lands awaiting a person's approval rather than in the queue. `accounts`
+        limits which members of a group may be picked."""
         members = self.cfg.groups().get(spec.target)
         if members is not None:
+            if accounts is not None:
+                members = [t for t in members if t.name in accounts]
             spec = self._resolve_group(spec, members)
         else:
             spec = replace(spec, group="")  # only a resolved group may say it came from one
@@ -1308,9 +1342,127 @@ class Daemon:
                            f"{job.spec.target} reports its rates") from None
         self._require_credit(target, top, exclude=job_id)
         self.store.add_approval(job_id, len(self.store.attempts(job_id)) + 1, now, est, top, rate)
+        self.store.set_budget_approved(job_id, None)
         self.store.update_job(job_id, state=State.QUEUED, queue_time=now, reason=None, summary="")
         self.changed()
         return self.job(job_id)
+
+    # ---- agent budgets
+    def create_budget(self, name: str, amount: float, targets: list[str],
+                      expires_in: float | None, passcode: str) -> dict:
+        name = normal_name(name)
+        if not name:
+            raise ValueError("a budget needs a name")
+        if not targets:
+            raise ValueError("choose at least one account for the budget to draw from")
+        for target in targets:
+            if target not in self.cfg.clouds:
+                raise ValueError(f"unknown cloud target {target!r}")
+        existing = self.budgets.named(name)
+        if existing is not None and self.budgets.active(existing):
+            raise Conflict(f"there is already an active budget named {name}")
+        if (refusal := self.passcode.refusal(passcode)) is not None:
+            raise Conflict(refusal)
+        now = self.clock()
+        self.store.add_budget(name, amount, targets, now,
+                              None if expires_in is None else now + expires_in)
+        self.store.add_machine_event(now, "budget_created", f"budget {name} created: "
+                                     f"${amount:.2f} on {', '.join(targets)}")
+        self.changed()
+        return self.budgets.named(name)
+
+    def stop_budget(self, budget_id: int) -> dict:
+        """Launch nothing more from a budget. Its running jobs carry on to the time already
+        approved; its approved jobs that have not launched go back to waiting for a person."""
+        budget = next((b for b in self.store.budgets() if b["id"] == budget_id), None)
+        if budget is None:
+            raise NotFound(f"no budget {budget_id}")
+        now = self.clock()
+        if self.budgets.active(budget):
+            self.store.stop_budget(budget_id, now)
+            self.store.add_machine_event(now, "budget_stopped", f"budget {budget['name']} stopped")
+            self._withdraw_ended_budgets(now)
+            self.changed()
+        return next(b for b in self.store.budgets() if b["id"] == budget_id)
+
+    @staticmethod
+    def _ended(budget: dict) -> str:
+        return "was stopped" if budget["stopped"] is not None else "has expired"
+
+    def budget_refusal(self, job: Job, budget: dict) -> str | None:
+        """Why `budget` will not pay for the next attempt of an awaiting job, or None if it will."""
+        name = budget["name"]
+        if not self.budgets.active(budget):
+            return f"budget {name} {self._ended(budget)}"
+        target = self.cfg.clouds.get(job.spec.target)
+        if target is None or target.name not in budget["targets"]:
+            return f"budget {name} does not cover {job.spec.target}"
+        last = self.store.current_attempt(job.id)
+        if last is not None and last.reason == ACCOUNT_UNUSABLE:
+            refused_by = parse_unit(last.unit)
+            if refused_by is not None and refused_by[0] == target.name:
+                return f"{target.name} refused to start it"
+        if self._at_job_cap(job):
+            return "it has reached its job cap"
+        try:
+            need = (self._ceiling(target, job)
+                    + grace_cost(job, self._hourly(target, job.spec.gpu)))
+        except (KeyError, ValueError):
+            return "it can't be priced right now"
+        left = self.budgets.left(budget)
+        if need > left + PRICE_TOLERANCE:
+            return f"it could cost ${need:.2f} and budget {name} has ${left:.2f} left"
+        return None
+
+    def _pay_from_budget(self, job: Job, budget: dict) -> None:
+        if self.budget_refusal(job, budget) is not None:
+            return
+        try:
+            self._approve(job.id)
+        except Conflict as e:
+            log.info("budget %s could not approve job %s: %s", budget["name"], job.id, e)
+            return
+        n = len(self.store.attempts(job.id)) + 1
+        self.store.set_budget_approved(job.id, n)
+        top = next(a["max_cost"] for a in self.store.approvals(job.id) if a["attempt"] == n)
+        self.store.add_machine_event(self.clock(), "budget_approved", f"job {job.id} approved "
+                                     f"from budget {budget['name']}, up to ${top:.2f}")
+
+    def _run_budgets(self, now: float) -> None:
+        self._withdraw_ended_budgets(now)
+        members = self.store.budget_jobs()
+        if not members:
+            return
+        by_id = {b["id"]: b for b in self.store.budgets()}
+        waiting = [j for j in self.store.list_jobs([State.AWAITING]) if j.id in members]
+        for job in sorted(waiting, key=lambda j: (-j.bid, j.id)):
+            try:
+                self._pay_from_budget(job, by_id[members[job.id]["budget_id"]])
+            except Exception:
+                log.exception("could not pay for job %s from its budget", job.id)
+
+    def _withdraw_ended_budgets(self, now: float) -> None:
+        """Take back what a stopped or expired budget approved and has not launched."""
+        members = self.store.budget_jobs()
+        by_id = {b["id"]: b for b in self.store.budgets()}
+        for job in self.store.list_jobs([State.QUEUED]):
+            row = members.get(job.id)
+            n = len(self.store.attempts(job.id)) + 1
+            if row is None or row["approved_attempt"] != n:
+                continue
+            budget = by_id[row["budget_id"]]
+            if self.budgets.active(budget):
+                continue
+            self.store.drop_approval(job.id, n)
+            self.store.set_budget_approved(job.id, None)
+            self.store.update_job(job.id, state=State.AWAITING, queue_time=now,
+                                  reason="budget_ended", summary=f"budget {budget['name']} "
+                                  f"{self._ended(budget)} before this launched")
+
+    def _within_budget(self, job: Job, members: list[CloudTarget]) -> list[CloudTarget]:
+        """The accounts of its group a job may move to: only those its budget covers."""
+        budget = self.budgets.of_job(job.id)
+        return members if budget is None else [t for t in members if t.name in budget["targets"]]
 
     def reject(self, job_id: int) -> Job:
         job = self.job(job_id)
@@ -1899,6 +2051,7 @@ class Daemon:
         self._pause_overdue(now)
         if self.executor is not None:
             self._schedule(now)
+        self._run_budgets(now)
         self._schedule_cloud(now)
         self.changed()
 
@@ -2089,7 +2242,7 @@ class Daemon:
 
     def _untried_accounts(self, job: Job, groups: dict[str, list[CloudTarget]]) -> list[CloudTarget]:
         """A job can move again after a zero-cost refusal, but never back to a refused account."""
-        members = groups.get(job.spec.group)
+        members = self._within_budget(job, groups.get(job.spec.group) or [])
         if not members:
             return []
         try:
@@ -2747,7 +2900,8 @@ class Daemon:
         if not job.spec.group:
             return State.FAILED, summary, None
         tried = {unit[0] for unit in map(parse_unit, (a.unit for a in attempts)) if unit}
-        left = [t for t in self.cfg.groups().get(job.spec.group, []) if t.name not in tried]
+        siblings = self._within_budget(job, self.cfg.groups().get(job.spec.group, []))
+        left = [t for t in siblings if t.name not in tried]
         chosen, skipped, loading = self._sibling(job, left)
         if chosen is None and loading:
             which = " or ".join(loading)

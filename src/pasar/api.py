@@ -39,6 +39,7 @@ from pasar.spend import Spend
 from pasar.units import parse_duration, parse_size
 from pasar.views import (
     attempt_view,
+    budget_view,
     cloud_snapshot_view,
     cloud_status_view,
     job_view,
@@ -97,8 +98,17 @@ class SubmitBody(BaseModel):
     env_keys: list[str] = []
     data: list[str] = []
     max_cost: float | None = Field(default=None, ge=0)
+    budget: str | None = None
 
     _bounded_mixed = field_validator("time", "mem", "grace")(_bounded)
+
+
+class BudgetBody(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    amount: float = Field(gt=0, allow_inf_nan=False)
+    targets: list[str]
+    expires_in: float | None = Field(default=None, gt=0, allow_inf_nan=False)  # seconds
+    passcode: str
 
 
 class MaintenanceBody(BaseModel):
@@ -343,7 +353,7 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
             submitter=body.submitter, env=body.env, target=body.target, gpu=body.gpu,
             env_keys=body.env_keys, data=body.data, max_cost=body.max_cost,
         )
-        job = daemon.submit(spec)
+        job = daemon.submit(spec, budget=body.budget)
         wake()
         return view(job)
 
@@ -396,6 +406,19 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
         job = daemon.reject(job_id)
         wake()
         return view(job)
+
+    # Like approval, creating a budget is a person's call and has no CLI equivalent.
+    @app.post("/api/budgets", status_code=201)
+    async def create_budget(body: BudgetBody):
+        budget = daemon.create_budget(body.name, body.amount, body.targets, body.expires_in,
+                                      body.passcode)
+        return budget_view(daemon, budget)
+
+    @app.post("/api/budgets/{budget_id}/stop")
+    async def stop_budget(budget_id: int):
+        budget = daemon.stop_budget(budget_id)
+        wake()
+        return budget_view(daemon, budget)
 
     @app.patch("/api/jobs/{job_id}")
     async def patch(job_id: int, body: PatchBody):

@@ -33,6 +33,9 @@ export interface CloudJob {
   needs_more_time: number | null;
   // Why an approved, queued job hasn't launched yet, if the last scheduling pass said.
   blocked: "budget" | "concurrency" | "storage" | null;
+  // The agent budget it was submitted against, and why that budget hasn't paid for it. Absent
+  // from an older pasard.
+  budget?: string | null; budget_refusal?: string | null;
   persist: CloudPersist | null;
 }
 
@@ -124,12 +127,21 @@ export interface CloudTarget {
   gpus: CloudGpu[];
 }
 
+/** `budget_view` in views.py: money set aside once for jobs submitted with `--budget`. */
+export interface AgentBudget {
+  id: number; name: string; amount: number; targets: string[];
+  created: number; expires: number | null; stopped: number | null; active: boolean;
+  spent: number; held: number; left: number; jobs: number;
+}
+
 /** The `cloud` block on the stream snapshot: `null` when no cloud target is configured. */
 export interface CloudBlock {
   targets: CloudTarget[];
   awaiting: JobView[];   // State.AWAITING cloud jobs
   needs_time: JobView[]; // running cloud jobs past their approved pace
   recent: JobView[];     // up to 5 most recently finished cloud jobs
+  // Absent from an older pasard, which has no budgets to offer.
+  budgets?: AgentBudget[]; budget_passcode_set?: boolean;
 }
 
 export interface Snapshot { status: StatusView; jobs: JobView[]; cloud: CloudBlock | null }

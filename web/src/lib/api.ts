@@ -1,5 +1,5 @@
 import type {
-  ClusterSnapshot, CpuSnapshot, ModalQueueJob, QueueJobDetail, ModalQueueSnapshot, SpendSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
+  AgentBudget, ClusterSnapshot, CpuSnapshot, ModalQueueJob, QueueJobDetail, ModalQueueSnapshot, SpendSnapshot, GpuSeries, JobDetail, JobEvent, JobView, MascotManifest, MetricSummary, RestartBody, Series,
   SparkMap, SubmitBody,
 } from "./types";
 
@@ -141,6 +141,15 @@ export function approve(
 }
 export function reject(id: number, machine: string | null = null): Promise<JobView> {
   return request("POST", at(machine, `jobs/${id}/reject`));
+}
+export function createBudget(
+  body: { name: string; amount: number; targets: string[]; expires_in: number | null; passcode: string },
+  machine: string | null = null,
+): Promise<AgentBudget> {
+  return request("POST", at(machine, "budgets"), body);
+}
+export function stopBudget(id: number, machine: string | null = null): Promise<AgentBudget> {
+  return request("POST", at(machine, `budgets/${id}/stop`));
 }
 export function setBid(id: number, bid: number, preempt: boolean, machine: string | null = null): Promise<JobView> {
   return request("PATCH", at(machine, `jobs/${id}`), { bid, preempt });

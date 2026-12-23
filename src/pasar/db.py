@@ -95,6 +95,26 @@ CREATE TABLE IF NOT EXISTS approvals (
     hourly_rate REAL,
     PRIMARY KEY (job_id, attempt)
 );
+CREATE TABLE IF NOT EXISTS agent_budgets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    amount REAL NOT NULL,
+    targets TEXT NOT NULL,
+    created REAL NOT NULL,
+    expires REAL,
+    stopped REAL
+);
+CREATE TABLE IF NOT EXISTS budget_jobs (
+    job_id INTEGER PRIMARY KEY,
+    budget_id INTEGER NOT NULL,
+    approved_attempt INTEGER
+);
+CREATE INDEX IF NOT EXISTS budget_jobs_budget ON budget_jobs(budget_id);
+CREATE TABLE IF NOT EXISTS passcode (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    salt BLOB NOT NULL,
+    hash BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pulls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id INTEGER NOT NULL,
@@ -378,6 +398,39 @@ class Store:
     def approvals(self, job_id: int) -> list[dict]:
         rows = self._q("SELECT * FROM approvals WHERE job_id = ? ORDER BY attempt", (job_id,))
         return [dict(r) for r in rows]
+
+    # agent budgets
+    def add_budget(self, name: str, amount: float, targets: list[str], now: float,
+                   expires: float | None) -> int:
+        return self._x("INSERT INTO agent_budgets (name, amount, targets, created, expires)"
+                       " VALUES (?, ?, ?, ?, ?)", (name, amount, json.dumps(targets), now, expires))
+
+    def stop_budget(self, budget_id: int, now: float) -> None:
+        self._x("UPDATE agent_budgets SET stopped = ? WHERE id = ? AND stopped IS NULL",
+                (now, budget_id))
+
+    def budgets(self) -> list[dict]:
+        """Every agent budget, newest first."""
+        rows = self._q("SELECT * FROM agent_budgets ORDER BY id DESC")
+        return [{**dict(r), "targets": json.loads(r["targets"])} for r in rows]
+
+    def add_budget_job(self, job_id: int, budget_id: int) -> None:
+        self._x("INSERT INTO budget_jobs (job_id, budget_id) VALUES (?, ?)", (job_id, budget_id))
+
+    def budget_jobs(self) -> dict[int, dict]:
+        """By job id: the budget it was submitted against, and the attempt that budget last
+        approved (`approved_attempt`; NULL when a person approved the latest one)."""
+        return {r["job_id"]: dict(r) for r in self._q("SELECT * FROM budget_jobs")}
+
+    def set_budget_approved(self, job_id: int, attempt: int | None) -> None:
+        self._x("UPDATE budget_jobs SET approved_attempt = ? WHERE job_id = ?", (attempt, job_id))
+
+    def passcode(self) -> tuple[bytes, bytes] | None:
+        rows = self._q("SELECT salt, hash FROM passcode")
+        return (rows[0]["salt"], rows[0]["hash"]) if rows else None
+
+    def set_passcode(self, salt: bytes, hashed: bytes) -> None:
+        self._x("INSERT INTO passcode (id, salt, hash) VALUES (1, ?, ?)", (salt, hashed))
 
     def cloud_spend(self, target: str) -> list[dict]:
         rows = self._q("SELECT * FROM cloud_spend WHERE target = ?", (target,))

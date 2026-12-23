@@ -205,6 +205,7 @@ def cloud_view(daemon, job: Job, pace=_UNKNOWN) -> dict | None:
     unit = daemon.cloud_units.get(job.id)
     decision = daemon.cloud_decisions.get(job.spec.target)
     blocked = decision.blocked.get(job.id) if job.state == State.QUEUED and decision else None
+    budget = daemon.budgets.of_job(job.id)
     return {
         "target": job.spec.target,
         "gpu": job.spec.gpu,
@@ -232,6 +233,11 @@ def cloud_view(daemon, job: Job, pace=_UNKNOWN) -> dict | None:
         # checkpoints under the target's `storage_limit`); `None` for any other job, or
         # one the last pass would have launched. In memory only, like the pass itself.
         "blocked": blocked,
+        # The agent budget it was submitted against, and, while it awaits approval, why that
+        # budget has not paid for it.
+        "budget": budget["name"] if budget is not None else None,
+        "budget_refusal": (daemon.budget_refusal(job, budget)
+                           if budget is not None and job.state == State.AWAITING else None),
         "persist": persist_view(daemon, job),
     }
 
@@ -320,6 +326,24 @@ def status_view(daemon, now: float, projection: dict) -> dict:
     }
 
 
+def budget_view(daemon, budget: dict) -> dict:
+    """An agent budget as the web UI and `pasar cloud` show it (see `pasar.budgets`)."""
+    spent, held = daemon.budgets.used(budget)
+    return {**budget, "active": daemon.budgets.active(budget), "spent": spent, "held": held,
+            "left": max(0.0, budget["amount"] - spent - held),
+            "jobs": len(daemon.budgets.jobs(budget))}
+
+
+BUDGET_SHOWN = 7 * 86400  # seconds an ended budget stays listed
+
+
+def _budgets_view(daemon, now: float) -> list[dict]:
+    def ended(b: dict) -> float:
+        return min(t for t in (b["stopped"], b["expires"]) if t is not None)
+    return [budget_view(daemon, b) for b in daemon.store.budgets()
+            if daemon.budgets.active(b) or now - ended(b) < BUDGET_SHOWN]
+
+
 def cloud_status_view(daemon, now: float, projection: dict) -> dict:
     """Everything `GET /api/cloud` and `pasar cloud` show: each configured target's budget, the
     most one job may spend on it over its whole life (`max_job_cost`), and its spend
@@ -403,7 +427,8 @@ def cloud_status_view(daemon, now: float, projection: dict) -> dict:
         pace = daemon.needs_more_time(j)
         if pace is not None:
             needs_time.append(job_view(daemon, j, now, projection, pace))
-    return {"targets": targets, "awaiting": awaiting, "needs_time": needs_time}
+    return {"targets": targets, "awaiting": awaiting, "needs_time": needs_time,
+            "budgets": _budgets_view(daemon, now), "budget_passcode_set": daemon.passcode.is_set()}
 
 
 RECENT_CLOUD_LIMIT = 5

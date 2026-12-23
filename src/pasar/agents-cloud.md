@@ -18,11 +18,15 @@ On hosts without a local GPU, `pasard --cpu-and-cloud` serves CPU and cloud jobs
 - **Submit to the cloud only with the user's explicit go-ahead for this work.** Proposing is
   yours to do; deciding is theirs. Never pass `--on` as your own call, and never submit to dodge
   a busy GPU without asking.
-- **Never approve.** Every cloud attempt waits in `awaiting` until a person approves it. There is
-  no `pasar approve` command. Never call `POST /api/jobs/{id}/approve` (with or without
+- **A budget is that go-ahead, once.** When the user tells you to use a budget they created, submit
+  with `--budget NAME` and keep going without asking again per job, until it runs out. See
+  [Working from a budget](#working-from-a-budget).
+- **Never approve.** Every other cloud attempt waits in `awaiting` until a person approves it. There
+  is no `pasar approve` command. Never call `POST /api/jobs/{id}/approve` (with or without
   `?extend=1`) or `/reject`, on the user's behalf or otherwise. The user approves in the web UI:
   **Approve…** on its Cloud card for a waiting job, **Give more time…** for a running one that
-  needs it. Point them there; approving is never an agent's call.
+  needs it. Point them there; approving is never an agent's call. Neither is creating a budget:
+  never call `POST /api/budgets`, and never try to guess, reset or work around its passcode.
 - **`--on <group>` (e.g. `--on modal`) is the normal way to submit** when a target name covers
   several accounts: pasar picks which account pays, at submit, and may move a job that has not
   launched yet to another account of the group (`moved`); `--on <account>` pins a specific one
@@ -194,6 +198,28 @@ me to submit it?"
 - `pasar cancel` a cloud job you no longer need, awaiting or running.
 - Results left at the provider are billed as storage even when nothing runs. `pasar pull` them.
 
+## Working from a budget
+
+The user can set money aside once ("$50 for optimizer experiments, on this account") with **New
+budget…** on the web UI's Cloud card, and let you schedule against it:
+
+    $ pasar submit --budget optim --gpu H100 --time 1h --max-cost 6 --tag optim \
+        --note "lr 3e-4, to compare with #12" -- .venv/bin/python train.py --lr 3e-4
+
+- `pasar cloud` lists the budgets: what is left, spent and held, when each ends, and the accounts it
+  may draw from. `--json` has the same under `budgets`.
+- A budget covering one account needs no `--on`. With several, name one, or a group they are in.
+- Each launch holds the most that attempt could bill (`--max-cost` if set, or the target's window)
+  plus the time it has to save when stopped. What it doesn't use goes back when it ends. A tight
+  `--max-cost` and an honest `--time` therefore let more jobs run at once.
+- A job the budget can't cover yet stays `awaiting`; `pasar show` says why. It launches by itself if
+  room frees up, or the user can approve it by hand.
+- A job that pauses resumes from the same budget without asking. The job cap, the account's own
+  budgets, `max_running` and storage limits still apply.
+- Use only a budget the user pointed you to, for the work they gave it for. When it runs out, report
+  what you learned and what you would run next, and stop. Don't move on to another budget.
+- Look at each result before you spend on the next job, and cancel runs that are clearly failing.
+
 ## Submitting
 
 Once the user has said yes:
@@ -216,6 +242,7 @@ Extra flags, cloud jobs only:
 | `--gpu TYPE` | **Required** for a cloud job, e.g. `H100` or `H100:4`. |
 | `--env KEY` | Repeatable. Pass this environment variable through to the sandbox by name (unlike a local job, a cloud job's environment is *not* captured wholesale). |
 | `--data PATH` | Not wired up yet: rejected with an error. A cloud job's input data has to arrive with the provider work (e.g. a volume mount in the target's config), not through `pasar submit`. |
+| `--budget NAME` | Pay from a budget the user created, so the job launches without its own approval while the budget covers it. |
 | `--max-cost` | Dollars one attempt may spend. Refuses the submit outright if the estimate already exceeds it; otherwise the daemon pauses the job once it has spent that much and sends it back for approval. So a cap that bites buys fewer hours too (`pasar show` prints the shortened run time). |
 
 `--mem`, `--retries` and `--preempt` are refused for a cloud job. `pasar restart` on one is
@@ -235,8 +262,8 @@ A submit is also refused when:
 
 ## Approval, and what's waiting
 
-A cloud job never launches on its own: it lands `awaiting`, priced at submit time, and starts
-only once a person approves it. `pasar cloud [--json]` shows each target, its budgets, the job
+Without a budget, a cloud job never launches on its own: it lands `awaiting`, priced at submit time,
+and starts only once a person approves it. `pasar cloud [--json]` shows each target, its budgets, the job
 cap, its GPUs and what's waiting (prices elided here):
 
     $ pasar cloud
