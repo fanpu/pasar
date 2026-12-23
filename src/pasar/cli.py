@@ -223,6 +223,13 @@ def _persist_fields(job_id: int, target: str, persist: dict) -> list[tuple[str, 
     return fields
 
 
+def _storage_note(cloud: dict) -> str:
+    source = {"submitted": "from --storage", "similar": "from similar finished jobs",
+              "default": "the target's default; pass --storage to say what it needs"}
+    return (f"{fmt_gib(cloud['storage_need'])} of storage at {cloud['target']} "
+            f"({source[cloud['storage_from']]})")
+
+
 def print_job(job: dict) -> None:
     attempts = job["attempts"]
     cloud = job.get("cloud")
@@ -248,6 +255,8 @@ def print_job(job: dict) -> None:
         if cloud.get("job_cap") is not None:
             spent = f"{_money(cloud['job_spent'])} of its {_money(cloud['job_cap'])} job cap"
             fields.append(("spent", spent))
+        if cloud.get("storage_need") is not None:
+            fields.append(("storage", _storage_note(cloud)))
         if cloud.get("budget"):
             why = f" (not paying: {cloud['budget_refusal']})" if cloud.get("budget_refusal") else ""
             fields.append(("budget", cloud["budget"] + why))
@@ -471,6 +480,10 @@ def build_parser() -> Parser:
                         "estimate already exceeds it, and otherwise pauses the job once it has "
                         "spent that much — which is sooner than --time x the target's timeout "
                         "factor, so a cap buys fewer hours as well as fewer dollars")
+    s.add_argument("--storage", metavar="SIZE",
+                   help="cloud only: how much the job will leave in its persist dir, e.g. 6G, for "
+                        "a target with a storage limit (Hugging Face). More jobs run at once when "
+                        "each says what it needs; without it pasar goes by similar finished jobs")
     s.add_argument("--budget", metavar="NAME",
                    help="cloud only: pay from this budget a person created on the web UI, so the "
                         "job launches without a separate approval while the budget covers it. "
@@ -591,6 +604,7 @@ def run(args, client: httpx.Client) -> int:
             "target": "local" if machine else args.target, "gpu": args.gpu,
             "env_keys": args.env_keys,
             "data": args.data, "max_cost": args.max_cost, "budget": args.budget,
+            "storage": args.storage,
         }
         job = call(client, "POST", "/api/jobs", json=body)
         if out:
@@ -605,6 +619,8 @@ def run(args, client: httpx.Client) -> int:
             if c.get("full_seconds") and (c.get("approved_seconds") or 0) < c["full_seconds"]:
                 print(f"  it will be paused after {fmt_duration(c['approved_seconds'])}"
                       f" instead of {fmt_duration(c['full_seconds'])}, to stay under that cap")
+            if c.get("storage_need") is not None:
+                print(f"  reserves {_storage_note(c)}")
             if c.get("budget") and job["state"] != "awaiting":
                 print(f"  approved from budget {c['budget']}; it launches when {c['target']} has "
                       "room")

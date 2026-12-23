@@ -1,4 +1,6 @@
-from pasar.models import TERMINAL, JobSpec, State, default_name
+import pytest
+
+from pasar.models import TERMINAL, JobSpec, State, command_shape, default_name
 
 
 def test_default_name():
@@ -46,3 +48,12 @@ def test_a_spec_stored_before_groups_existed_still_loads():
            '"gpu": "H100"}')
     spec = JobSpec.from_json(old)
     assert spec.target == "modal" and spec.group == ""
+
+
+@pytest.mark.parametrize(("command", "shape"), [
+    ("bash scripts/run.sh python -m exp.p1c 0.003", ("bash", "scripts/run.sh", "python", "-m", "exp.p1c")),
+    ("python train.py --lr 3e-4", ("python", "train.py")),
+    ("python -c 'train(lr=1)' x", ("python", "-c", "train(lr=1)")),
+])
+def test_command_shape_drops_a_runs_settings_but_keeps_its_program(command, shape):
+    assert command_shape(command) == shape

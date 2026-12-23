@@ -220,6 +220,21 @@ budget…** on the web UI's Cloud card, and let you schedule against it:
   what you learned and what you would run next, and stop. Don't move on to another budget.
 - Look at each result before you spend on the next job, and cancel runs that are clearly failing.
 
+## Estimating storage
+
+A target with a storage limit (Hugging Face) launches a job only if what it will write fits. Work it
+out and pass `--storage`:
+
+- One checkpoint is the parameter count × bytes per parameter (4 in FP32, 2 in BF16), times 3 if it
+  holds Adam's two moments too. Multiply by how many are kept at once, and add logs and samples.
+- Better, use what a similar run left: `pasar show ID` on a finished one.
+- Round up by about a quarter. A job that writes more is not stopped, but if the account fills up,
+  every job's next checkpoint can fail. A figure far too high holds other jobs back for nothing.
+- Keep only the checkpoints you need: the latest to resume from, and the final one.
+
+Without `--storage`, pasar uses the most that finished jobs with the same command and tags wrote, and
+for a new kind of job a large default. Pass it whenever a run is bigger than the ones before it.
+
 ## Submitting
 
 Once the user has said yes:
@@ -242,6 +257,7 @@ Extra flags, cloud jobs only:
 | `--gpu TYPE` | **Required** for a cloud job, e.g. `H100` or `H100:4`. |
 | `--env KEY` | Repeatable. Pass this environment variable through to the sandbox by name (unlike a local job, a cloud job's environment is *not* captured wholesale). |
 | `--data PATH` | Not wired up yet: rejected with an error. A cloud job's input data has to arrive with the provider work (e.g. a volume mount in the target's config), not through `pasar submit`. |
+| `--storage SIZE` | How much the job will leave in its persist dir at its fullest, e.g. `6G`. **Always pass it on Hugging Face**, whose storage is limited: it decides how many jobs run at once. |
 | `--budget NAME` | Pay from a budget the user created, so the job launches without its own approval while the budget covers it. |
 | `--max-cost` | Dollars one attempt may spend. Refuses the submit outright if the estimate already exceeds it; otherwise the daemon pauses the job once it has spent that much and sends it back for approval. So a cap that bites buys fewer hours too (`pasar show` prints the shortened run time). |
 

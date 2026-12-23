@@ -29,7 +29,16 @@ from pasar.eta import remaining_time
 from pasar.events import read_new, restart_cost, wasted_work
 from pasar.executor.base import CloudLaunchInfo, Executor, LaunchError, LaunchRequest, UnitState
 from pasar.memory import pool_size, reservation
-from pasar.models import TERMINAL, Attempt, EndKind, Job, JobSpec, State, default_name
+from pasar.models import (
+    TERMINAL,
+    Attempt,
+    EndKind,
+    Job,
+    JobSpec,
+    State,
+    command_shape,
+    default_name,
+)
 from pasar.projection import MIN_REMAINING
 from pasar.scheduler import Decision, Queued, Running, decide, order_queue
 from pasar.units import fmt_duration, fmt_gib
@@ -50,6 +59,7 @@ CLOUD_RATE_TTL = 10  # seconds a target's price list is reused before the provid
 # minute at most, and a read is a billing API call: not worth one per tick.
 CLOUD_CREDIT_TTL = 600
 CLOUD_STORED_TTL = 60  # seconds between readings of what a target's bucket holds
+STORAGE_MARGIN = 1.25  # room kept over what similar jobs wrote, or over a job past its estimate
 EXTENSION_MARGIN = 1.1  # buffer added to a projected overrun so one extension does not get
                         # immediately re-flagged by ordinary noise in the next progress report
 USAGE_HISTORY = 1800  # samples per job (an hour at the default 2s tick), current attempt only
@@ -172,6 +182,9 @@ class Daemon:
         # `_credit_lock` and off the tick like the credit figures.
         self._stored: dict[str, tuple[float, set[int], dict[int, int] | None]] = {}
         self._stored_reading: set[str] = set()
+        # Completed cloud jobs as (kind, estimated seconds), which never change, for
+        # `storage_need`: it runs for every waiting job each time the dashboard refreshes.
+        self._finished_kinds: dict[int, tuple[tuple, int]] = {}
         self._last_account: dict[str, str] = {}
         self._credit_lock = threading.Lock()
         self.credit_background = background
@@ -444,7 +457,7 @@ class Daemon:
 
     def _storage(self, target: CloudTarget) -> tuple[float, dict[int, int]]:
         """(bytes free for new jobs, bytes stored by job id) on a storage-limited target. Each
-        running job is counted at its full `storage_per_job`, since it is still writing. A
+        running job is counted at all it is expected to write (`storage_need`). A
         bucket not read recently has nothing free: jobs wait rather than risk filling it.
 
         Never a network call: a stale figure starts a fresh read on `credit_background`."""
@@ -460,8 +473,46 @@ class Daemon:
         _, then, sizes = cached
         # A job that has ended since the reading may have written more after it.
         writing = then | self._active_on(name)
-        held = {j: max(sizes.get(j, 0), target.storage_per_job) for j in writing}
+        held = {j: self._storage_reserved(self.job(j), target, sizes.get(j, 0)) for j in writing}
         return target.storage_limit - sum({**sizes, **held}.values()), sizes
+
+    def storage_need(self, job: Job, target: CloudTarget) -> tuple[int, str]:
+        """(bytes `job` is expected to leave at `target`, where that figure is from): what its
+        submitter said (`submitted`), else the most that finished runs of the same command and tags
+        left there, longer runs in proportion and with a margin (`similar`), else the target's
+        `storage_per_job` (`default`)."""
+        if job.spec.storage is not None:
+            return job.spec.storage, "submitted"
+        with self._credit_lock:
+            cached = self._stored.get(target.name)
+        now_there = (cached[2] if cached else None) or {}
+        measured = self.store.measured_remote()
+        kind = self._kind(job)
+        most = 0.0
+        for past_id in measured.keys() | now_there.keys():
+            past = self._finished_kinds.get(past_id)
+            if past is None:
+                past_job = self.store.get_job(past_id)
+                if past_job is None or past_job.state != State.COMPLETED:
+                    continue
+                past = self._finished_kinds[past_id] = (self._kind(past_job),
+                                                        max(1, past_job.spec.est_runtime))
+            if past[0] == kind:
+                left = max(measured.get(past_id, 0), now_there.get(past_id, 0))
+                most = max(most, left * max(1.0, job.spec.est_runtime / past[1]))
+        if not most:
+            return target.storage_per_job, "default"
+        return min(int(most * STORAGE_MARGIN), target.storage_limit), "similar"
+
+    @staticmethod
+    def _kind(job: Job) -> tuple:
+        return job.spec.target, frozenset(job.spec.tags), command_shape(job.spec.command)
+
+    def _storage_reserved(self, job: Job, target: CloudTarget, stored: int) -> int:
+        """`storage_need`, or more for a job that has already written past it."""
+        need, _ = self.storage_need(job, target)
+        return need if stored <= need else min(int(stored * STORAGE_MARGIN),
+                                               max(stored, target.storage_limit))
 
     def _active_on(self, name: str) -> set[int]:
         return {j.id for j in self.store.list_jobs(ACTIVE) if j.spec.target == name}
@@ -957,6 +1008,8 @@ class Daemon:
             return self._submit_from_budget(spec, budget)
         if spec.target != LOCAL:
             return self._submit_cloud(spec)
+        if spec.storage is not None:
+            raise ValueError("--storage is for cloud jobs")
         if not self.pool:
             self._sample_machine()
         self._validate_spec(spec)
@@ -1053,6 +1106,9 @@ class Daemon:
             raise ValueError(
                 f"estimated cost ${est:.2f} already exceeds --max-cost ${spec.max_cost:.2f}; "
                 "raise --max-cost or lower --time so the estimate fits under it")
+        if target.storage_limit and (spec.storage or 0) > target.storage_limit:
+            raise ValueError(f"--storage {fmt_gib(spec.storage)} is more than the "
+                             f"{fmt_gib(target.storage_limit)} {target.name} may hold in all")
         if target.credits_only:
             self._require_credit(target, self._submit_ceiling(target, spec))
         now = self.clock()
@@ -2724,8 +2780,10 @@ class Daemon:
             storage_left = None
             if target.storage_limit and queued:
                 storage_left, stored = self._storage(target)
-                queued = [replace(q, storage=max(0, target.storage_per_job - stored.get(q.job_id, 0)))
-                          for q in queued]
+                there = {q.job_id: stored.get(q.job_id, 0) for q in queued}
+                queued = [replace(q, storage=self._storage_reserved(self.job(q.job_id), target,
+                                                                    there[q.job_id])
+                                  - there[q.job_id]) for q in queued]
             # settled_* and committed, never spent_*: the first pair excludes open attempts,
             # which committed() is already pricing, so each attempt is counted exactly once.
             if target.credits_only:

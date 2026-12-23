@@ -36,6 +36,7 @@ export interface CloudJob {
   // The agent budget it was submitted against, and why that budget hasn't paid for it. Absent
   // from an older pasard.
   budget?: string | null; budget_refusal?: string | null;
+  storage_need?: number | null; storage_from?: "submitted" | "similar" | "default" | null;
   persist: CloudPersist | null;
 }
 

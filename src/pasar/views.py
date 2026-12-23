@@ -206,6 +206,9 @@ def cloud_view(daemon, job: Job, pace=_UNKNOWN) -> dict | None:
     decision = daemon.cloud_decisions.get(job.spec.target)
     blocked = decision.blocked.get(job.id) if job.state == State.QUEUED and decision else None
     budget = daemon.budgets.of_job(job.id)
+    need = (daemon.storage_need(job, target)
+            if target is not None and target.storage_limit and job.state not in TERMINAL
+            else (None, None))
     return {
         "target": job.spec.target,
         "gpu": job.spec.gpu,
@@ -233,6 +236,10 @@ def cloud_view(daemon, job: Job, pace=_UNKNOWN) -> dict | None:
         # checkpoints under the target's `storage_limit`); `None` for any other job, or
         # one the last pass would have launched. In memory only, like the pass itself.
         "blocked": blocked,
+        # Bytes it is expected to leave at a target with a `storage_limit`, and whether that came
+        # from its submitter, similar finished jobs or the target's default.
+        "storage_need": need[0],
+        "storage_from": need[1],
         # The agent budget it was submitted against, and, while it awaits approval, why that
         # budget has not paid for it.
         "budget": budget["name"] if budget is not None else None,

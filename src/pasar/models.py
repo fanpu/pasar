@@ -54,10 +54,14 @@ class JobSpec:
                                      # refused if the estimate already exceeds it; otherwise the
                                      # daemon pauses the attempt once it has spent this much, so
                                      # the cap shortens the run as well as bounding the bill
+    storage: int | None = None      # cloud only: bytes the submitter expects it to leave at the
+                                     # provider, checked against the target's `storage_limit`
 
     def to_json(self) -> str:
         d = asdict(self)
         d.pop("env")
+        if self.storage is None:
+            d.pop("storage")  # an older pasard refuses a spec with a field it doesn't know
         return json.dumps(d)
 
     @classmethod
@@ -97,6 +101,33 @@ class Attempt:
     peak_mem: int = 0
     wasted_work: float | None = None
     restart_cost: float | None = None
+
+
+def command_shape(command: str) -> tuple[str, ...]:
+    """What a command runs, without the settings it runs it with: its words up to the first flag or
+    number after the program, so runs of one sweep compare equal. Inline code (`bash -c '…'`) is
+    kept whole, since it is the program."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return (command,)
+    shape: list[str] = []
+    for tok in tokens:
+        if shape and shape[-1] in ("-m", "-c"):
+            shape.append(tok)
+            break
+        if (tok.startswith("-") and tok not in ("-m", "-c")) or _is_number(tok):
+            break
+        shape.append(tok)
+    return tuple(shape)
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
 
 
 _LAUNCHERS = {"python", "python3", "bash", "sh", "zsh", "uv", "run", "env", "exec", "nohup",

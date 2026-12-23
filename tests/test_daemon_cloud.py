@@ -4351,6 +4351,41 @@ def test_no_job_launches_while_the_stored_size_cannot_be_read(limited, repo, clo
     assert daemon.job(job).state == State.RUNNING
 
 
+def test_jobs_that_say_what_they_store_run_side_by_side_until_one_outgrows_it(limited, repo, clock):
+    daemon, provider = limited
+    first, second = (start(daemon, repo, storage=30) for _ in range(2))
+    provider.persist(first, "last.pt", b"x" * 48)  # past its 30: 60 is held for it from now on
+    clock.advance(CLOUD_STORED_TTL)
+    daemon.tick()
+    third = start(daemon, repo, storage=30)
+    assert daemon.job(second).state == State.RUNNING and blocked(daemon, third) == "storage"
+    small = start(daemon, repo, storage=10)
+    assert daemon.job(small).state == State.RUNNING
+    with pytest.raises(ValueError, match="may hold in all"):
+        daemon.submit(cloud_spec(repo, storage=101))
+
+
+def test_a_job_reserves_what_similar_finished_ones_left(limited, repo, clock):
+    daemon, provider = limited
+    target = daemon.cfg.clouds["fake"]
+
+    def need(**kw):
+        return daemon.storage_need(daemon.submit(cloud_spec(repo, **kw)), target)
+
+    sweep = {"command": "bash scripts/run.sh 3.2 2e-3 wd3.2", "tags": ["sweep"]}
+    assert need(**sweep) == (40, "default")
+    done = start(daemon, repo, **sweep)
+    provider.persist(done, "last.pt", b"x" * 8)
+    provider.finish(handle_of(daemon, done), 0)
+    daemon.tick()
+    next_run = {**sweep, "command": "bash scripts/run.sh 0.2 2e-3 wd0.2"}
+    assert need(**next_run) == (10, "similar")
+    assert need(**next_run, est_runtime=5400) == (15, "similar")
+    assert need(**next_run, storage=5) == (5, "submitted")
+    assert need(**{**next_run, "tags": ["other"]}) == (40, "default")
+    assert need(**{**next_run, "command": "bash scripts/other.sh 0.2"}) == (40, "default")
+
+
 # ---- agent budgets
 
 PASS = "hunter22"

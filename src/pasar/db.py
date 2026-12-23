@@ -505,6 +505,12 @@ class Store:
             " AND p.job_id NOT IN (SELECT job_id FROM cloud_swept)")
         return {r["job_id"]: r["remote_bytes"] for r in rows}
 
+    def measured_remote(self) -> dict[int, int]:
+        """The most bytes a pull has measured at the provider, by job, pulled since or not."""
+        rows = self._q("SELECT job_id, MAX(remote_bytes) AS n FROM pulls"
+                       " WHERE remote_bytes > 0 GROUP BY job_id")
+        return {r["job_id"]: r["n"] for r in rows}
+
     def count_pulls(self, job_id: int, auto: bool | None = None) -> int:
         """How many pulls of this job were recorded; `auto=True` counts only the automatic ones,
         which is what their retry cap is measured against."""

@@ -699,15 +699,18 @@ budget = { daily = 20.0 }
 # base_image = "ghcr.io/astral-sh/uv:python3.12-bookworm"   # the default
 # volumes = { "/data" = "datasets/org/name" }   # a Hub dataset, model, space or bucket
 # storage_limit = "93GiB"     # hold new jobs rather than let the target's bucket pass this
-# storage_per_job = "36GiB"   # what one job may write there; required with storage_limit
+# storage_per_job = "36GiB"   # assumed for a job nothing is known about; required with storage_limit
 ```
 
-With `storage_limit` set, an approved job launches only if `storage_per_job` fits beside what the
-bucket already holds. Every running job counts as at least `storage_per_job`, since it is still
-writing, and a finished job counts until its results have been pulled and deleted. Otherwise the
-job waits as `blocked: storage`. pasard reads the bucket at most once a minute, and holds new jobs
-while it cannot. It does not stop a running job that writes more than `storage_per_job`, and it
-does not see storage used outside the target's bucket. Sizes are binary: Hugging Face's 100 GB of
+With `storage_limit` set, an approved job launches only if what it is expected to write fits beside
+what the bucket already holds. That figure is the submitter's `--storage`; else 1.25 × the most that
+finished jobs with the same command (ignoring its arguments) and tags left there, scaled up for a
+longer `--time`; else `storage_per_job`. A running job counts in full, since it is still writing, or
+at 1.25 × what it has written once it passes the estimate. A finished job counts at its real size
+until its results have been pulled and deleted. A job that doesn't fit waits as `blocked: storage`.
+pasard reads the bucket at most once a minute, and holds new jobs while it cannot. It does not stop
+a running job that writes more than expected, and it does not see storage used outside the target's
+bucket. Sizes are binary: Hugging Face's 100 GB of
 free private storage is 93 GiB.
 
 Install the SDK with `uv pip install 'pasar[hf]'` and log in with

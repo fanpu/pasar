@@ -99,8 +99,9 @@ class SubmitBody(BaseModel):
     data: list[str] = []
     max_cost: float | None = Field(default=None, ge=0)
     budget: str | None = None
+    storage: str | int | None = None
 
-    _bounded_mixed = field_validator("time", "mem", "grace")(_bounded)
+    _bounded_mixed = field_validator("time", "mem", "grace", "storage")(_bounded)
 
 
 class BudgetBody(BaseModel):
@@ -352,6 +353,7 @@ def create_app(daemon: Daemon, *, prom: Prometheus | None = None, wake=lambda: N
             retries=body.retries, name=body.name, note=body.note, tags=body.tags,
             submitter=body.submitter, env=body.env, target=body.target, gpu=body.gpu,
             env_keys=body.env_keys, data=body.data, max_cost=body.max_cost,
+            storage=None if body.storage is None else parse_size(body.storage),
         )
         job = daemon.submit(spec, budget=body.budget)
         wake()

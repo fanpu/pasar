@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from "../lib/api";
-  import { consoleName, gpuLabel, money, persistLine, phaseLook, shortDate, whyBack } from "../lib/cloud";
+  import { consoleName, gpuLabel, money, persistLine, phaseLook, resultSize, shortDate, whyBack } from "../lib/cloud";
   import { jobColor } from "../lib/colors";
   import { recentFinish } from "../lib/jobfilter";
   import { dur } from "../lib/format";
@@ -52,7 +52,7 @@
   function heldBy(job: JobView): string {
     const c = job.cloud!;
     if (c.blocked === "concurrency") return `${c.target} is running all it may`;
-    if (c.blocked === "storage") return `waiting for storage space on ${c.target}`;
+    if (c.blocked === "storage") return `waiting for ${c.storage_need ? `${resultSize(c.storage_need)} of ` : ""}storage space on ${c.target}`;
     if (c.blocked === "budget") return `${c.target}'s budget is spent`;
     return "launches on the next pass";
   }
