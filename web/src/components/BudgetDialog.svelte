@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from "../lib/api";
-  import { money } from "../lib/cloud";
+  import { leftOn, money } from "../lib/cloud";
   import type { CloudTarget } from "../lib/types";
   import Modal from "./Modal.svelte";
 
@@ -28,7 +28,7 @@
   let error = $state<string | null>(null);
 
   const accounts = $derived(usable.length === 1 ? [usable[0].name] : picked);
-  const left = $derived(usable.filter((t) => accounts.includes(t.name)).reduce((sum, t) => sum + t.left, 0));
+  const left = $derived(usable.filter((t) => accounts.includes(t.name)).reduce((sum, t) => sum + leftOn(t), 0));
   const ready = $derived(name.trim() !== "" && amount !== null && amount > 0 && accounts.length > 0 && passcode !== "");
 
   function leave(): void {
@@ -63,7 +63,7 @@
       {#each usable as t (t.name)}
         <label class="acct">
           {#if usable.length > 1}<input type="checkbox" value={t.name} bind:group={picked} />{/if}
-          <span>{t.name}</span><span class="dim">{money(t.left)} left</span>
+          <span>{t.name}</span><span class="dim">{money(leftOn(t))} left</span>
         </label>
       {/each}
     </fieldset>

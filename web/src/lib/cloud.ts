@@ -23,6 +23,13 @@ export function shortDate(ts: number): string {
   return new Date(ts * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
+/** What an account can still pay for: pasar's own figure, or the provider's when that is lower,
+ * since the provider also counts what other machines and tools spent on it. */
+export function leftOn(t: CloudTarget): number {
+  if (t.credit_exhausted) return 0;
+  return Math.max(0, Math.min(t.left, t.monthly_budget - (t.credit_used ?? 0)));
+}
+
 /** The GPU row a target offers under `name`, if the target still lists it. */
 const CONSOLE_NAMES: Record<string, string> = { modal: "Modal", hf: "Hugging Face" };
 
